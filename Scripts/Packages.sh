@@ -88,6 +88,10 @@ UPDATE_PACKAGE "mt5700m" "LianXia233/luci-app-mt5700m" "main"
 UPDATE_PACKAGE "netmonitor" "LianXia233/luci-app-netmonitor" "main"
 UPDATE_PACKAGE "qmodem-generic" "LianXia233/luci-app-qmodem-generic" "main"
 
+# 自定义：OpenAppFilter 仅 SBE1V1K
+if [[ "${WRT_CONFIG}" == "IPQ95XX" ]]; then
+	UPDATE_PACKAGE "open-app-filter" "destan19/OpenAppFilter" "master" "" "luci-app-appfilter oaf"
+fi
 #更新软件包版本
 UPDATE_VERSION() {
 	local PKG_NAME=$1
