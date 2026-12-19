@@ -7,6 +7,12 @@ name: OAF-IPK
 on:
   #手动编译
   workflow_dispatch:
+    inputs:
+      NOTE:
+        description: '单独编译 OpenAppFilter ipk 安装包（不进固件）'
+        required: false
+        type: string
+        default: ''
 
 #CI权限
 permissions: write-all
