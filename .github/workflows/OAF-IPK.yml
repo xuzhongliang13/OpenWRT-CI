@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # 单独编译 OpenAppFilter 的 ipk 安装包（不集成进固件，需手动安装）
-# 基于与 SBE1V1K 固件相同的源码/分支，保证 kmod 内核版本匹配
+# 复用与 SBE1V1K 固件相同的源码/分支/配置流程，保证 kmod 内核版本匹配
 name: OAF-IPK
 
 #CI计划
@@ -16,6 +16,16 @@ on:
 
 #CI权限
 permissions: write-all
+
+env:
+  GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+  WRT_CONFIG: IPQ95XX
+  WRT_THEME: vantage
+  WRT_NAME: OWRT
+  WRT_SSID: OWRT
+  WRT_WORD: 12345678
+  WRT_IP: 192.168.10.1
+  WRT_PW: 无
 
 jobs:
   build:
@@ -33,12 +43,14 @@ jobs:
           sudo apt-get -yqq install -y --no-install-recommends \
             bc bison build-essential bzip2 ca-certificates ccache clang \
             cmake cpio curl device-tree-compiler dos2unix file flex \
-            gawk gettext git jq libbpf-dev libdw-dev libelf-dev libncurses-dev \
-            libssl-dev lld llvm ninja-build patch perl pkgconf python3 \
-            python3-dev python3-pyelftools python3-setuptools rsync swig \
+            g++-multilib gawk gcc-multilib gettext git jq \
+            libbpf-dev libclang-dev libdw-dev libelf-dev libncurses-dev libssl-dev lld \
+            llvm ninja-build patch perl pkgconf python3 python3-cryptography \
+            python3-dev python3-packaging python3-pyelftools python3-setuptools qemu-utils rsync swig \
             unzip wget xz-utils zlib1g-dev zstd
           sudo timedatectl set-timezone "Asia/Shanghai"
           echo "OAF_DATE=$(TZ=UTC-8 date +'%y.%m.%d-%H.%M.%S')" >> $GITHUB_ENV
+          echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}" >> $GITHUB_ENV
           sudo mkdir -p /mnt/build_wrt
           sudo chown $USER:$USER /mnt/build_wrt
           sudo ln -s /mnt/build_wrt $GITHUB_WORKSPACE/wrt
@@ -56,7 +68,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add OpenAppFilter
+      - name: Custom Packages
         run: |
           cd ./wrt/
           # 移除 feeds 中可能存在的同名旧包，避免与自带版本冲突
@@ -69,26 +81,23 @@ jobs:
       - name: Custom Settings
         run: |
           cd ./wrt/
-          printf '%s\n' \
-            'CONFIG_TARGET_qualcommbe=y' \
-            'CONFIG_TARGET_qualcommbe_ipq95xx=y' \
-            'CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_askey_sbe1v1k=y' \
-            'CONFIG_PACKAGE_luci-app-oaf=y' > .config
-          make defconfig
+          echo "WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt")" >> $GITHUB_ENV
+          echo "WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}" >> $GITHUB_ENV
+          # 复用固件的完整配置（含禁用有问题的 feed，避免 defconfig 递归依赖错误）
+          cat "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" "$GITHUB_WORKSPACE/Config/GENERAL.txt" >> .config
+          echo "CONFIG_PACKAGE_luci=y" >> .config
+          echo "CONFIG_LUCI_LANG_zh_Hans=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-oaf=y" >> .config
+          make defconfig -j$(nproc) && make clean -j$(nproc)
 
       - name: Compile ipk
         run: |
           cd ./wrt/
           mkdir -p $GITHUB_WORKSPACE/upload
-          # 准备内核与 toolchain（kmod-oaf 需要内核头文件与构建树）
-          make -j$(nproc) target/compile
-          # 编译 OAF 三个组件：内核模块 / 服务守护 / LuCI 界面（含中文包）
-          make -j$(nproc) package/OpenAppFilter/oaf/compile V=s || \
-            make -j1 V=s package/OpenAppFilter/oaf/compile
-          make -j$(nproc) package/OpenAppFilter/open-app-filter/compile V=s || \
-            make -j1 V=s package/OpenAppFilter/open-app-filter/compile
-          make -j$(nproc) package/OpenAppFilter/luci-app-oaf/compile V=s || \
-            make -j1 V=s package/OpenAppFilter/luci-app-oaf/compile
+          # 单独编译 OAF 三个组件（make 会自动按需准备 toolchain 与内核头文件）
+          make -j$(nproc) package/OpenAppFilter/oaf/compile || make -j1 V=s package/OpenAppFilter/oaf/compile
+          make -j$(nproc) package/OpenAppFilter/open-app-filter/compile || make -j1 V=s package/OpenAppFilter/open-app-filter/compile
+          make -j$(nproc) package/OpenAppFilter/luci-app-oaf/compile || make -j1 V=s package/OpenAppFilter/luci-app-oaf/compile
           # 收集全部 ipk（appfilter / kmod-oaf / luci-app-oaf / 中文包）
           find ./bin/packages/ -type f \( -iname "*oaf*.ipk" -o -iname "*appfilter*.ipk" \) \
             -exec cp -f {} $GITHUB_WORKSPACE/upload/ \;
