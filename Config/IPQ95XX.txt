@@ -3,6 +3,3 @@ CONFIG_TARGET_qualcommbe=y
 CONFIG_TARGET_qualcommbe_ipq95xx=y
 #设备列表
 CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_askey_sbe1v1k=y
-# 自定义：OpenAppFilter（仅 SBE1V1K）
-CONFIG_PACKAGE_luci-app-oaf=y
-CONFIG_PACKAGE_luci-i18n-oaf-zh-cn=y
