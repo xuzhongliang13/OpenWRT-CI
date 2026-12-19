@@ -69,12 +69,11 @@ jobs:
       - name: Custom Settings
         run: |
           cd ./wrt/
-          cat > .config <<'EOF'
-CONFIG_TARGET_qualcommbe=y
-CONFIG_TARGET_qualcommbe_ipq95xx=y
-CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_askey_sbe1v1k=y
-CONFIG_PACKAGE_luci-app-oaf=y
-EOF
+          printf '%s\n' \
+            'CONFIG_TARGET_qualcommbe=y' \
+            'CONFIG_TARGET_qualcommbe_ipq95xx=y' \
+            'CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_askey_sbe1v1k=y' \
+            'CONFIG_PACKAGE_luci-app-oaf=y' > .config
           make defconfig
 
       - name: Compile ipk
