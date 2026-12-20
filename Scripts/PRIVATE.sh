@@ -1,0 +1,71 @@
+#!/bin/bash
+# 自定义：为 SBE1V1K(IPQ95XX) 启用板载 EFR32MG21 蓝牙（CPC -> 虚拟 hci0 -> BlueZ）
+# 由 Scripts/Packages.sh 在 make defconfig 之前 source 执行，工作目录为 ./wrt/
+
+if [[ "${WRT_CONFIG}" != "IPQ95XX" ]]; then
+	exit 0
+fi
+
+echo "== [BT] Applying EFR32MG21 CPC Bluetooth customization for IPQ95XX =="
+
+# ---- 1) 打开内核蓝牙选项（内建 /dev/vhci，无需单独 kmod 包）----
+# OpenWrt 的 kmod-bluetooth 通过 KCONFIG 设置 CONFIG_BT，但 CONFIG_BT_HCIVHCI
+# 没有任何包声明，故直接在 generic 内核配置里打开。
+# 找到当前内核版本对应的 generic config（如 config-6.18）
+KCFG=$(find ./target/linux/generic/ -maxdepth 1 -type f -name 'config-*' 2>/dev/null | sort -V | tail -1)
+if [ -z "$KCFG" ]; then KCFG="./target/linux/generic/config-6.18"; fi
+if [ -f "$KCFG" ]; then
+	for OPT in CONFIG_BT CONFIG_BT_BREDR CONFIG_BT_LE CONFIG_BT_HCIVHCI CONFIG_BT_RFCOMM CONFIG_BT_BNEP CONFIG_BT_HIDP; do
+		sed -i "s/^# ${OPT} is not set/${OPT}=y/" "$KCFG"
+		grep -q "^${OPT}=y" "$KCFG" || echo "${OPT}=y" >> "$KCFG"
+	done
+	echo "[BT] kernel config ${KCFG} patched (BT/BT_LE/BT_HCIVHCI built-in)"
+else
+	echo "[BT] WARNING: ${KCFG} not found, skip kernel config patch"
+fi
+
+# 防止 kmod-bluetooth 的 KCONFIG 把 CONFIG_BT 降级为模块（=m），
+# 那样内建的 hci_vhci 无法链接；这里让该包不再改写内核选项。
+BTMK="./package/kernel/linux/modules/bluetooth.mk"
+if [ -f "$BTMK" ]; then
+	# 仅把 KCONFIG 块首行 "\tCONFIG_BT \" 替换为注释，保留续行结构不被破坏
+	sed -i 's|^\([[:space:]]*\)CONFIG_BT[[:space:]]*\\$|\1# CONFIG_BT built-in via generic config \\|' "$BTMK"
+	echo "[BT] bluetooth.mk KCONFIG BT override neutralized"
+fi
+
+# ---- 2) 把私有二进制与脚本放进顶层 files/（会被复制进固件 rootfs）----
+BT_SRC="$GITHUB_WORKSPACE/Bt"
+if [ -d "$BT_SRC" ]; then
+	mkdir -p ./files/usr/bin ./files/usr/lib ./files/etc/init.d ./files/etc/config ./files/etc/cpcd
+
+	# 私有二进制（base64 文本随仓库携带，编译时解码）
+	for BIN in cpcd cpc-hci-bridge; do
+		if [ -f "$BT_SRC/blobs/${BIN}.b64" ]; then
+			base64 -d "$BT_SRC/blobs/${BIN}.b64" > "./files/usr/bin/${BIN}"
+			chmod 755 "./files/usr/bin/${BIN}"
+			echo "[BT] installed /usr/bin/${BIN}"
+		fi
+	done
+	for LIB in libcpc.so.3 libmbedcrypto.so.16; do
+		if [ -f "$BT_SRC/blobs/${LIB}.b64" ]; then
+			base64 -d "$BT_SRC/blobs/${LIB}.b64" > "./files/usr/lib/${LIB}"
+			chmod 755 "./files/usr/lib/${LIB}"
+			echo "[BT] installed /usr/lib/${LIB}"
+		fi
+	done
+
+	# 文本形式的配置与脚本
+	[ -f "$BT_SRC/rootfs/wiro-bt" ]          && install -m 755 "$BT_SRC/rootfs/wiro-bt"          ./files/etc/init.d/wiro-bt
+	[ -f "$BT_SRC/rootfs/cpcd.conf" ]        && install -m 644 "$BT_SRC/rootfs/cpcd.conf"        ./files/etc/cpcd/cpcd.conf
+	[ -f "$BT_SRC/rootfs/wiro_smarthome" ]   && install -m 644 "$BT_SRC/rootfs/wiro_smarthome"   ./files/etc/config/wiro_smarthome
+
+	# 开机自启：rc.d 链接由 /etc/init.d/wiro-bt enable 生成，这里预置保证刷完即用
+	mkdir -p ./files/etc/rc.d
+	ln -sf ../init.d/wiro-bt ./files/etc/rc.d/S60wiro-bt
+
+	echo "[BT] rootfs payload staged into ./files/"
+else
+	echo "[BT] WARNING: $BT_SRC not found, skip payload"
+fi
+
+echo "== [BT] done =="
