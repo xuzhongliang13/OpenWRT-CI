@@ -97,6 +97,19 @@ if [ -d "$BT_SRC" ]; then
 	ln -sf ../init.d/wiro-bt    ./files/etc/rc.d/S61wiro-bt
 	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
 
+	# LuCI 页面：menu.d 菜单 + rpcd ACL + CBI 模型（新版 LuCI 用 cbi action）
+	# 目录树按 rootfs 绝对路径存放，直接合并进 ./files/
+	if [ -d "$BT_SRC/luci-tree" ]; then
+		mkdir -p ./files/usr/share/luci/menu.d ./files/usr/share/rpcd/acl.d \
+		         ./files/usr/lib/lua/luci/model/cbi
+		cp -a "$BT_SRC/luci-tree/." ./files/
+		find ./files/usr/share/luci ./files/usr/share/rpcd ./files/usr/lib/lua \
+		     -type d -exec chmod 755 {} + 2>/dev/null || true
+		find ./files/usr/share/luci ./files/usr/share/rpcd ./files/usr/lib/lua \
+		     -type f -exec chmod 644 {} + 2>/dev/null || true
+		echo "[BT] installed luci-app-wiro-bt (menu.d / rpcd acl.d / cbi model)"
+	fi
+
 	echo "[BT] rootfs payload staged into ./files/"
 else
 	echo "[BT] WARNING: $BT_SRC not found, skip payload"
