@@ -69,9 +69,12 @@ if [ -d "$BT_SRC" ]; then
 	[ -f "$BT_SRC/rootfs/cpcd.conf" ]        && install -m 644 "$BT_SRC/rootfs/cpcd.conf"        ./files/etc/cpcd/cpcd.conf
 	[ -f "$BT_SRC/rootfs/wiro_smarthome" ]   && install -m 644 "$BT_SRC/rootfs/wiro_smarthome"   ./files/etc/config/wiro_smarthome
 
-	# 开机自启：rc.d 链接由 /etc/init.d/wiro-bt enable 生成，这里预置保证刷完即用
+	# 开机自启：预置 rc.d 链接保证刷完即用。
+	# dbus(60) -> wiro-bt 造 hci0 -> bluetoothd(62) 接管；bluez/dbus 包本身不自动 enable
 	mkdir -p ./files/etc/rc.d
-	ln -sf ../init.d/wiro-bt ./files/etc/rc.d/S60wiro-bt
+	ln -sf ../init.d/dbus       ./files/etc/rc.d/S60dbus
+	ln -sf ../init.d/wiro-bt    ./files/etc/rc.d/S61wiro-bt
+	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
 
 	echo "[BT] rootfs payload staged into ./files/"
 else
