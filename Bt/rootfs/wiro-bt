@@ -86,7 +86,20 @@ start_service() {
 	procd_set_param respawn 3600 3 10
 	procd_close_instance
 
-	# bluetoothd 由 bluez-daemon 自带 init 在 62 启动
+	# hci0 可能晚于 bluetoothd 启动，等它出现后重启 bluetoothd 让它接管
+	(
+		for i in $(seq 1 30); do
+			[ -d /sys/class/bluetooth/hci0 ] && break
+			sleep 1
+		done
+		if [ -d /sys/class/bluetooth/hci0 ]; then
+			logger -t wiro-bt "hci0 is up, restarting bluetoothd"
+			/etc/init.d/bluetoothd restart >/dev/null 2>&1 || true
+		else
+			logger -t wiro-bt "WARNING: hci0 did not appear"
+		fi
+	) &
+
 	logger -t wiro-bt "started cpcd + cpc-hci-bridge (waiting for hci0)"
 }
 
