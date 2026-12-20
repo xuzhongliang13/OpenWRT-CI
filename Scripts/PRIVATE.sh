@@ -3,7 +3,8 @@
 # 由 Scripts/Packages.sh 在 make defconfig 之前 source 执行，工作目录为 ./wrt/
 
 if [[ "${WRT_CONFIG}" != "IPQ95XX" ]]; then
-	exit 0
+	# 由 Scripts/Packages.sh source 执行，用 return 而不是 exit，避免中断调用方
+	return 0 2>/dev/null || exit 0
 fi
 
 echo "== [BT] Applying EFR32MG21 CPC Bluetooth customization for IPQ95XX =="
@@ -27,20 +28,40 @@ fi
 
 # kmod-bluetooth 会被 bluez-daemon 自动拉入，其 KCONFIG 默认把 CONFIG_BT
 # 设为模块（=m），会导致内建的 hci_vhci 被内核降级、/dev/vhci 消失。
-# 这里把它改成 CONFIG_BT=y（内建），并清空 FILES（内建时不生成 .ko），
-# 保证打包阶段不会因 cp 不存在的模块而失败。
+# 这里只精确改写 KernelPackage/bluetooth 这一个定义块：KCONFIG 固定为内建、
+# FILES 清空（内建时不生成 .ko）、删除 AUTOLOAD（内建无需 modprobe）。
+# 注意：绝对不要用全局字符串替换处理 FILES:= \，本文件里共有 6 处，
+# 全部替换会让后续 tab 缩进的 .ko 行变成孤立的 recipe 行，导致整个
+# package/kernel/linux 的 Makefile 解析失败、所有 kmod 包消失。
 BTMK="./package/kernel/linux/modules/bluetooth.mk"
 if [ -f "$BTMK" ]; then
-	sed -i 's|^\([[:space:]]*\)CONFIG_BT[[:space:]]*[\]$|\1CONFIG_BT=y \\|' "$BTMK"
-	sed -i '/^[[:space:]]*\$(LINUX_DIR)\/net\/bluetooth\/.*\.ko/d' "$BTMK"
 	python3 - "$BTMK" <<'PYEOF'
-import sys
+import re, sys
 p = sys.argv[1]
 s = open(p, encoding='utf-8').read()
-s = s.replace('  FILES:= ' + chr(92) + '\n', '  FILES:=\n')
-open(p, 'w', encoding='utf-8', newline='').write(s)
+m = re.search(r'(?ms)^define KernelPackage/bluetooth\n.*?^endef\n', s)
+if not m:
+    print('[BT] WARN: KernelPackage/bluetooth block not found')
+else:
+    b = m.group(0)
+    kc = ("  KCONFIG:= \\\n"
+          "\tCONFIG_BT=y \\\n"
+          "\tCONFIG_BT_BREDR=y \\\n"
+          "\tCONFIG_BT_DEBUGFS=n \\\n"
+          "\tCONFIG_BT_LE=y \\\n"
+          "\tCONFIG_BT_RFCOMM=y \\\n"
+          "\tCONFIG_BT_BNEP=y \\\n"
+          "\tCONFIG_BT_HIDP=y\n")
+    b = re.sub(r'(?ms)^  KCONFIG:= \\\n.*?(?=^  \$\(call AddDepends/rfkill\))',
+               kc, b, count=1)
+    b = re.sub(r'(?m)^  FILES:= \\\n(?:^\t\$\(LINUX_DIR\)/net/bluetooth/[^\n]*\.ko[^\n]*\n)+',
+               '  FILES:=\n', b, count=1)
+    b = re.sub(r'(?m)^  AUTOLOAD:=\$\(call AutoProbe,bluetooth rfcomm bnep hidp\)\n',
+               '', b, count=1)
+    s = s[:m.start()] + b + s[m.end():]
+    open(p, 'w', encoding='utf-8', newline='').write(s)
 PYEOF
-	echo "[BT] bluetooth.mk set CONFIG_BT=y (built-in), FILES cleared"
+	echo "[BT] bluetooth.mk patched (bluetooth block only, built-in CONFIG_BT)"
 fi
 
 # ---- 2) 把私有二进制与脚本放进顶层 files/（会被复制进固件 rootfs）----
