@@ -25,13 +25,22 @@ else
 	echo "[BT] WARNING: ${KCFG} not found, skip kernel config patch"
 fi
 
-# 防止 kmod-bluetooth 的 KCONFIG 把 CONFIG_BT 降级为模块（=m），
-# 那样内建的 hci_vhci 无法链接；这里让该包不再改写内核选项。
+# kmod-bluetooth 会被 bluez-daemon 自动拉入，其 KCONFIG 默认把 CONFIG_BT
+# 设为模块（=m），会导致内建的 hci_vhci 被内核降级、/dev/vhci 消失。
+# 这里把它改成 CONFIG_BT=y（内建），并清空 FILES（内建时不生成 .ko），
+# 保证打包阶段不会因 cp 不存在的模块而失败。
 BTMK="./package/kernel/linux/modules/bluetooth.mk"
 if [ -f "$BTMK" ]; then
-	# 仅把 KCONFIG 块首行 "\tCONFIG_BT \" 替换为注释，保留续行结构不被破坏
-	sed -i 's|^\([[:space:]]*\)CONFIG_BT[[:space:]]*\\$|\1# CONFIG_BT built-in via generic config \\|' "$BTMK"
-	echo "[BT] bluetooth.mk KCONFIG BT override neutralized"
+	sed -i 's|^\([[:space:]]*\)CONFIG_BT[[:space:]]*[\]$|\1CONFIG_BT=y \\|' "$BTMK"
+	sed -i '/^[[:space:]]*\$(LINUX_DIR)\/net\/bluetooth\/.*\.ko/d' "$BTMK"
+	python3 - "$BTMK" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+s = s.replace('  FILES:= ' + chr(92) + '\n', '  FILES:=\n')
+open(p, 'w', encoding='utf-8', newline='').write(s)
+PYEOF
+	echo "[BT] bluetooth.mk set CONFIG_BT=y (built-in), FILES cleared"
 fi
 
 # ---- 2) 把私有二进制与脚本放进顶层 files/（会被复制进固件 rootfs）----
