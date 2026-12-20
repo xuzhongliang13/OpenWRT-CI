@@ -12,8 +12,9 @@ echo "== [BT] Applying EFR32MG21 CPC Bluetooth customization for IPQ95XX =="
 # OpenWrt 的 kmod-bluetooth 通过 KCONFIG 设置 CONFIG_BT，但 CONFIG_BT_HCIVHCI
 # 没有任何包声明，故直接在 generic 内核配置里打开。
 # 找到当前内核版本对应的 generic config（如 config-6.18）
-KCFG=$(find ./target/linux/generic/ -maxdepth 1 -type f -name 'config-*' 2>/dev/null | sort -V | tail -1)
-if [ -z "$KCFG" ]; then KCFG="./target/linux/generic/config-6.18"; fi
+# 注意目录里还有 config-filter，必须只匹配带版本号的文件
+KCFG=$(find ./target/linux/generic/ -maxdepth 1 -type f -name 'config-[0-9]*' 2>/dev/null | sort -V | tail -1)
+[ -n "$KCFG" ] || KCFG="./target/linux/generic/config-6.18"
 if [ -f "$KCFG" ]; then
 	for OPT in CONFIG_BT CONFIG_BT_BREDR CONFIG_BT_LE CONFIG_BT_HCIVHCI CONFIG_BT_RFCOMM CONFIG_BT_BNEP CONFIG_BT_HIDP; do
 		sed -i "s/^# ${OPT} is not set/${OPT}=y/" "$KCFG"
