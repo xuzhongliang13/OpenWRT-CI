@@ -1,0 +1,13 @@
+{
+	"admin/services/wiro_bt": {
+		"title": "EFR32 蓝牙",
+		"order": 90,
+		"action": {
+			"type": "cbi",
+			"path": "wiro_bt"
+		},
+		"depends": {
+			"acl": [ "luci-app-wiro-bt" ]
+		}
+	}
+}
