@@ -17,11 +17,16 @@ echo "== [BT] Applying EFR32MG21 CPC Bluetooth customization for IPQ95XX =="
 KCFG=$(find ./target/linux/generic/ -maxdepth 1 -type f -name 'config-[0-9]*' 2>/dev/null | sort -V | tail -1)
 [ -n "$KCFG" ] || KCFG="./target/linux/generic/config-6.18"
 if [ -f "$KCFG" ]; then
-	for OPT in CONFIG_BT CONFIG_BT_BREDR CONFIG_BT_LE CONFIG_BT_HCIVHCI CONFIG_BT_RFCOMM CONFIG_BT_BNEP CONFIG_BT_HIDP; do
+	for OPT in CONFIG_BT CONFIG_BT_BREDR CONFIG_BT_LE CONFIG_BT_HCIVHCI CONFIG_BT_RFCOMM CONFIG_BT_BNEP CONFIG_BT_HIDP \
+	           CONFIG_CGROUPS CONFIG_CGROUP_DEVICE CONFIG_CGROUP_SCHED CONFIG_CGROUP_FREEZER CONFIG_CGROUP_PIDS \
+	           CONFIG_MEMCG CONFIG_BLK_CGROUP CONFIG_NAMESPACES CONFIG_UTS_NS CONFIG_IPC_NS CONFIG_PID_NS \
+	           CONFIG_NET_NS CONFIG_USER_NS CONFIG_VETH CONFIG_BRIDGE CONFIG_BRIDGE_NETFILTER \
+	           CONFIG_OVERLAY_FS CONFIG_EXT4_FS CONFIG_F2FS_FS CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
+	           CONFIG_NETFILTER_XT_MATCH_CONNTRACK CONFIG_NF_NAT; do
 		sed -i "s/^# ${OPT} is not set/${OPT}=y/" "$KCFG"
 		grep -q "^${OPT}=y" "$KCFG" || echo "${OPT}=y" >> "$KCFG"
 	done
-	echo "[BT] kernel config ${KCFG} patched (BT/BT_LE/BT_HCIVHCI built-in)"
+	echo "[BT] kernel config ${KCFG} patched (BT + Docker cgroups/namespaces/veth built-in)"
 else
 	echo "[BT] WARNING: ${KCFG} not found, skip kernel config patch"
 fi
@@ -89,13 +94,18 @@ if [ -d "$BT_SRC" ]; then
 	[ -f "$BT_SRC/rootfs/efr32-bt" ]          && install -m 755 "$BT_SRC/rootfs/efr32-bt"          ./files/etc/init.d/efr32-bt
 	[ -f "$BT_SRC/rootfs/cpcd.conf" ]        && install -m 644 "$BT_SRC/rootfs/cpcd.conf"        ./files/etc/cpcd/cpcd.conf
 	[ -f "$BT_SRC/rootfs/efr32_smarthome" ]   && install -m 644 "$BT_SRC/rootfs/efr32_smarthome"   ./files/etc/config/efr32_smarthome
+	[ -f "$BT_SRC/rootfs/ha-docker" ]        && install -m 755 "$BT_SRC/rootfs/ha-docker"        ./files/etc/init.d/ha-docker
+	[ -f "$BT_SRC/rootfs/dockerd-config" ]   && install -m 644 "$BT_SRC/rootfs/dockerd-config"   ./files/etc/config/dockerd
+	[ -f "$BT_SRC/rootfs/ha-prep-disk" ]     && install -m 755 "$BT_SRC/rootfs/ha-prep-disk"     ./files/usr/bin/ha-prep-disk
 
 	# 开机自启：预置 rc.d 链接保证刷完即用。
 	# dbus(60) -> efr32-bt 造 hci0 -> bluetoothd(62) 接管；bluez/dbus 包本身不自动 enable
+	# dockerd 包自身自启(通常 S95)，ha-docker 排在 S96 紧随其后
 	mkdir -p ./files/etc/rc.d
 	ln -sf ../init.d/dbus       ./files/etc/rc.d/S60dbus
 	ln -sf ../init.d/efr32-bt    ./files/etc/rc.d/S61efr32-bt
 	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
+	ln -sf ../init.d/ha-docker  ./files/etc/rc.d/S96ha-docker
 
 	# LuCI 页面：menu.d 菜单 + rpcd ACL + CBI 模型（新版 LuCI 用 cbi action）
 	# 目录树按 rootfs 绝对路径存放，直接合并进 ./files/
