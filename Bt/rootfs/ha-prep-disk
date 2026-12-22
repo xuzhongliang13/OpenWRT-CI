@@ -1,0 +1,19 @@
+#!/bin/sh
+# 检查 Docker / Home Assistant 数据目录挂载状态（只读，不改动分区表）
+# 建议把 eMMC 上独立 ext4 分区挂到 /mnt/docker，以获得 overlay2 并避免 sysupgrade 清数据
+
+echo "=== Docker / Home Assistant 数据目录检查 ==="
+echo "--- df -h /mnt/docker ---"
+df -h /mnt/docker 2>/dev/null || echo "(/mnt/docker 尚未创建)"
+echo "--- mount ---"
+mount | grep -E "mnt/docker|/overlay" || true
+echo "--- 分区表 ---"
+cat /proc/partitions
+echo "--- 块设备 ---"
+ls -l /dev/mmcblk0* /dev/sda* 2>/dev/null || true
+
+echo ""
+echo "若 /mnt/docker 不是独立 ext4 分区挂载点，当前 dockerd 会退化为低效 vfs 驱动，"
+echo "且 sysupgrade 会清空该目录内的镜像与 HA 配置。建议先备份数据，再在 eMMC 上"
+echo "划分 ext4 分区并挂载到 /mnt/docker，然后执行 /etc/init.d/dockerd restart && /etc/init.d/ha-docker restart。"
+echo "离线部署：把 ha-image.tar.gz 放到 /mnt/docker/ 后重启 ha-docker 即可自动 docker load。"
