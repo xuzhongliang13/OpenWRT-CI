@@ -1,0 +1,2 @@
+config main 'main'
+	option bt_enabled '1'
