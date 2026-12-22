@@ -1,0 +1,69 @@
+#!/bin/sh /etc/rc.common
+# 内置 Home Assistant 容器：开机自动导入离线镜像或拉取镜像并启动
+# 依赖：dockerd（/etc/init.d/dockerd）、/run/dbus（BlueZ）
+
+START=96
+STOP=10
+
+DOCKER_ROOT="/mnt/docker"
+IMAGE="ghcr.io/home-assistant/home-assistant:stable"
+CONTAINER="homeassistant"
+
+find_lan_ip() {
+	uci -q get network.lan.ipaddr 2>/dev/null || echo 192.168.31.1
+}
+
+start() {
+	for i in $(seq 1 90); do
+		docker info >/dev/null 2>&1 && break
+		sleep 1
+	done
+	if ! docker info >/dev/null 2>&1; then
+		logger -t ha-docker "dockerd not ready, abort"
+		return 0
+	fi
+
+	mkdir -p "$DOCKER_ROOT/ha-config" /run/dbus
+
+	# 离线镜像包优先：便于完全断网环境部署
+	if [ -s "$DOCKER_ROOT/ha-image.tar.gz" ] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+		logger -t ha-docker "loading offline Home Assistant image..."
+		gzip -dc "$DOCKER_ROOT/ha-image.tar.gz" | docker load
+	fi
+
+	if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+		logger -t ha-docker "pulling $IMAGE (first boot needs internet)..."
+		if ! docker pull "$IMAGE"; then
+			logger -t ha-docker "image unavailable (offline and no ha-image.tar.gz), abort"
+			return 0
+		fi
+	fi
+
+	if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+		docker start "$CONTAINER" >/dev/null 2>&1 || \
+			logger -t ha-docker "failed to start existing container"
+	else
+		docker run -d \
+			--name "$CONTAINER" \
+			--privileged \
+			--restart=unless-stopped \
+			--stop-timeout 60 \
+			-e TZ=Asia/Shanghai \
+			-v "$DOCKER_ROOT/ha-config:/config" \
+			-v /run/dbus:/run/dbus:ro \
+			--network=host \
+			"$IMAGE" >/dev/null 2>&1 || \
+			logger -t ha-docker "docker run failed"
+	fi
+
+	logger -t ha-docker "Home Assistant ready at http://$(find_lan_ip):8123"
+}
+
+stop() {
+	docker stop "$CONTAINER" >/dev/null 2>&1 || true
+}
+
+restart() {
+	stop
+	start
+}
