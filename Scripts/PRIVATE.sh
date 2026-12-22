@@ -86,15 +86,15 @@ if [ -d "$BT_SRC" ]; then
 	done
 
 	# 文本形式的配置与脚本
-	[ -f "$BT_SRC/rootfs/wiro-bt" ]          && install -m 755 "$BT_SRC/rootfs/wiro-bt"          ./files/etc/init.d/wiro-bt
+	[ -f "$BT_SRC/rootfs/efr32-bt" ]          && install -m 755 "$BT_SRC/rootfs/efr32-bt"          ./files/etc/init.d/efr32-bt
 	[ -f "$BT_SRC/rootfs/cpcd.conf" ]        && install -m 644 "$BT_SRC/rootfs/cpcd.conf"        ./files/etc/cpcd/cpcd.conf
-	[ -f "$BT_SRC/rootfs/wiro_smarthome" ]   && install -m 644 "$BT_SRC/rootfs/wiro_smarthome"   ./files/etc/config/wiro_smarthome
+	[ -f "$BT_SRC/rootfs/efr32_smarthome" ]   && install -m 644 "$BT_SRC/rootfs/efr32_smarthome"   ./files/etc/config/efr32_smarthome
 
 	# 开机自启：预置 rc.d 链接保证刷完即用。
-	# dbus(60) -> wiro-bt 造 hci0 -> bluetoothd(62) 接管；bluez/dbus 包本身不自动 enable
+	# dbus(60) -> efr32-bt 造 hci0 -> bluetoothd(62) 接管；bluez/dbus 包本身不自动 enable
 	mkdir -p ./files/etc/rc.d
 	ln -sf ../init.d/dbus       ./files/etc/rc.d/S60dbus
-	ln -sf ../init.d/wiro-bt    ./files/etc/rc.d/S61wiro-bt
+	ln -sf ../init.d/efr32-bt    ./files/etc/rc.d/S61efr32-bt
 	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
 
 	# LuCI 页面：menu.d 菜单 + rpcd ACL + CBI 模型（新版 LuCI 用 cbi action）
@@ -107,7 +107,7 @@ if [ -d "$BT_SRC" ]; then
 		     -type d -exec chmod 755 {} + 2>/dev/null || true
 		find ./files/usr/share/luci ./files/usr/share/rpcd ./files/usr/lib/lua \
 		     -type f -exec chmod 644 {} + 2>/dev/null || true
-		echo "[BT] installed luci-app-wiro-bt (menu.d / rpcd acl.d / cbi model)"
+		echo "[BT] installed luci-app-efr32-bt (menu.d / rpcd acl.d / cbi model)"
 	fi
 
 	echo "[BT] rootfs payload staged into ./files/"
