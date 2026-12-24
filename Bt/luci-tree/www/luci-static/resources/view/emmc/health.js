@@ -2,7 +2,7 @@
 'require view';
 'require rpc';
 'require ui';
-'require emmc.ui as E';
+'require emmc.ui as EU';
 
 var callStatus = rpc.declare({
 	object: 'emmc-toolbox',
@@ -87,12 +87,12 @@ function renderContent(emmc, onRefresh) {
 	]);
 
 	var rows = [
-		['颗粒厂商', E.vendorCN(emmc.vendor)],
+		['颗粒厂商', EU.vendorCN(emmc.vendor)],
 		['颗粒型号', emmc.name || '-'],
 		['闪存总容量', emmc.total_gib || '-'],
-		['出厂生产日期', E.formatDateCN(emmc.date)],
-		['备用块状态', eol.level === 'ok' ? E.pill('正常（未触发磨损预警）', 'ok') : E.pill(eol.label || '未知', bannerTone)],
-		['异常重启日志 (pstore)', prot.pstore_enabled ? E.pill('已开启（断电/重启后可查日志）', 'ok') : E.pill('未开启', 'muted')]
+		['出厂生产日期', EU.formatDateCN(emmc.date)],
+		['备用块状态', eol.level === 'ok' ? EU.pill('正常（未触发磨损预警）', 'ok') : EU.pill(eol.label || '未知', bannerTone)],
+		['异常重启日志 (pstore)', prot.pstore_enabled ? EU.pill('已开启（断电/重启后可查日志）', 'ok') : EU.pill('未开启', 'muted')]
 	];
 
 	var secDetail = E('div', { 'class': 'cbi-section' }, [
@@ -110,7 +110,7 @@ function renderContent(emmc, onRefresh) {
 
 return view.extend({
 	load: function() {
-		E.injectStyle();
+		EU.injectStyle();
 		return callStatus();
 	},
 
