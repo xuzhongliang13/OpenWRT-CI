@@ -1,0 +1,4 @@
+config globals 'globals'
+	option data_root '/mnt/docker'
+	option log_level 'warn'
+	option iptables '1'
