@@ -1,0 +1,12 @@
+{
+	"luci-app-emmc-health": {
+		"description": "Grant ubus access for eMMC health monitoring",
+		"read": {
+			"ubus": {
+				"emmc-toolbox": [
+					"status"
+				]
+			}
+		}
+	}
+}
