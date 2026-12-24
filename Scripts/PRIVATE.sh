@@ -146,4 +146,13 @@ else
 	echo "[BT] WARNING: $BT_SRC not found, skip payload"
 fi
 
+# ---- 5) 适配上游 luci-mod-status 模板变更（luci-app-router-tool 003 补丁）----
+# 上游 immortalwrt/luci 的 admin_status/index.ut 新增 statusUI = ui;，导致 003 补丁上下文失效
+ROUTER_TOOL_PATCH="./package/emortal/luci-app-router-tool/patches/003-align-overview-port-traffic-counters.patch"
+STATUS_UT="./feeds/luci/modules/luci-mod-status/ucode/template/admin_status/index.ut"
+if [ -f "$ROUTER_TOOL_PATCH" ] && [ -f "${GITHUB_WORKSPACE}/.github/patches/luci-app-router-tool-003.patch" ] && grep -q 'statusUI = ui;' "$STATUS_UT"; then
+	cp -f "${GITHUB_WORKSPACE}/.github/patches/luci-app-router-tool-003.patch" "$ROUTER_TOOL_PATCH"
+	echo "[BT] patched luci-app-router-tool 003 for updated admin_status/index.ut"
+fi
+
 echo "== [BT] done =="
