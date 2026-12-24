@@ -105,13 +105,29 @@ function get_emmc_health() {
 	};
 }
 
-return {
-	call: function(name, args) {
-		if (name === 'status') {
-			return {
-				emmc: get_emmc_health()
-			};
-		}
-		return {};
+const methods = {
+	status: {
+		call: () => ({ emmc: get_emmc_health() })
 	}
 };
+
+if (ARGV[0] == 'list') {
+	let schema = {};
+	for (let k, v in methods) {
+		schema[k] = v.args || {};
+	}
+	print(sprintf('%J\n', schema));
+} else if (ARGV[0] == 'call') {
+	let m = methods[ARGV[1]];
+	if (!m) {
+		print('{"error":"unknown method"}\n');
+		exit(1);
+	}
+	let raw = readfile('/dev/stdin');
+	let args = {};
+	if (raw && length(trim(raw)) > 0) {
+		try { args = json(raw); } catch (e) {}
+	}
+	let res = m.call({ args: args });
+	print(sprintf('%J\n', res));
+}
