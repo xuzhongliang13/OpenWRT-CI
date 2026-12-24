@@ -1,0 +1,112 @@
+#!/bin/sh
+# EFR32 Smart Home Chunked & Resumable Offline Pack Upload CGI
+# Streams 8MB chunks directly to /mnt/docker/efr32-pack.efr32 (zero /tmp RAM usage, immune to uhttpd 60s timeout)
+
+json_err() {
+	printf 'Status: %s\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"%s"}\n' "$1" "$2"
+	exit 0
+}
+
+# 1. Parse query params (including LuCI rpc session id `sid` since sysauth cookie is scoped to /cgi-bin/luci/)
+action="legacy"
+mode="hub"
+proxy_name=""
+fid=""
+offset="0"
+sid=""
+for kv in $(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n'); do
+	case "$kv" in
+		action=*) action=$(printf '%s' "${kv#*=}" | tr -cd 'a-z') ;;
+		mode=proxy) mode="proxy" ;;
+		mode=hub) mode="hub" ;;
+		proxy_name=*) proxy_name=$(printf '%s' "${kv#*=}" | tr -cd 'A-Za-z0-9._-') ;;
+		fid=*) fid=$(printf '%s' "${kv#*=}" | tr -cd 'A-Za-z0-9._-') ;;
+		offset=*) offset=$(printf '%s' "${kv#*=}" | tr -cd '0-9') ;;
+		sid=*) sid=$(printf '%s' "${kv#*=}" | tr -cd 'A-Fa-f0-9') ;;
+	esac
+done
+[ -n "$offset" ] || offset="0"
+
+# 2. Authenticate LuCI session (from query sid or cookie fallback)
+if [ -z "$sid" ]; then
+	for kv in $(printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n'); do
+		kv=$(printf '%s' "$kv" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		case "$kv" in
+			sysauth_http=*|sysauth_https=*|sysauth=*)
+				sid=$(printf '%s' "${kv#*=}" | tr -cd 'A-Fa-f0-9')
+				break
+				;;
+		esac
+	done
+fi
+[ -n "$sid" ] || json_err "403 Forbidden" "未登录路由器后台，请刷新页面重新登录"
+ubus call session get "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1 || json_err "403 Forbidden" "登录会话已过期，请刷新页面重新登录"
+
+PACK="/mnt/docker/efr32-pack.efr32"
+FID_FILE="/mnt/docker/efr32-pack.fid"
+
+file_size() {
+	if [ -f "$1" ]; then
+		ls -ln "$1" 2>/dev/null | awk '{print $5}' | tr -cd '0-9'
+	else
+		echo "0"
+	fi
+}
+
+case "$action" in
+	probe)
+		cur_fid=$(cat "$FID_FILE" 2>/dev/null || echo "")
+		if [ -n "$fid" ] && [ "$cur_fid" = "$fid" ] && [ -f "$PACK" ]; then
+			cur_sz=$(file_size "$PACK")
+			printf 'Content-Type: application/json\r\n\r\n{"ok":true,"offset":%s}\n' "${cur_sz:-0}"
+		else
+			rm -f "$PACK" "$FID_FILE"
+			printf 'Content-Type: application/json\r\n\r\n{"ok":true,"offset":0}\n'
+		fi
+		;;
+	chunk)
+		[ -n "$fid" ] || json_err "400 Bad Request" "缺少文件标识 fid"
+		if [ "$offset" = "0" ]; then
+			avail_mb=$(df -m /mnt/docker 2>/dev/null | tail -n 1 | awk '{print $4}')
+			[ -n "$avail_mb" ] && [ "$avail_mb" -ge 1100 ] 2>/dev/null || json_err "507 Insufficient Storage" "eMMC 剩余空间不足（当前 ${avail_mb:-0} MB，至少需要 1100 MB）"
+			rm -f "$PACK"
+			printf '%s' "$fid" > "$FID_FILE"
+			cat > "$PACK" || json_err "500 Internal Server Error" "写入分片失败"
+		else
+			cur_fid=$(cat "$FID_FILE" 2>/dev/null || echo "")
+			[ "$cur_fid" = "$fid" ] || json_err "409 Conflict" "断点文件不匹配，请重新上传"
+			cur_sz=$(file_size "$PACK")
+			if [ "$cur_sz" != "$offset" ]; then
+				# Return actual server offset so client can resync immediately
+				printf 'Content-Type: application/json\r\n\r\n{"ok":true,"offset":%s,"resync":true}\n' "${cur_sz:-0}"
+				exit 0
+			fi
+			cat >> "$PACK" || json_err "500 Internal Server Error" "追加分片失败"
+		fi
+		new_sz=$(file_size "$PACK")
+		printf 'Content-Type: application/json\r\n\r\n{"ok":true,"offset":%s}\n' "${new_sz:-0}"
+		;;
+	finish)
+		[ -f "$PACK" ] || json_err "400 Bad Request" "未找到已上传的安装包"
+		rm -f "$FID_FILE"
+		if ! tar -xOf "$PACK" manifest.json 2>/dev/null | grep -q '"efr32-smarthome"'; then
+			rm -f "$PACK"
+			json_err "400 Bad Request" "无效的安装包文件，请上传群内提供的 efr32-smarthome-offline.efr32"
+		fi
+		res=$(/usr/sbin/efr32-smarthome-ctl deploy_offline "$mode" "$PACK" "$proxy_name" 6053 2>/dev/null || echo "error")
+		printf 'Content-Type: application/json\r\n\r\n{"ok":true,"status":"%s","mode":"%s"}\n' "$res" "$mode"
+		;;
+	*)
+		# Backward-compatible single-shot upload
+		avail_mb=$(df -m /mnt/docker 2>/dev/null | tail -n 1 | awk '{print $4}')
+		[ -n "$avail_mb" ] && [ "$avail_mb" -ge 1100 ] 2>/dev/null || json_err "507 Insufficient Storage" "eMMC 剩余空间不足（当前 ${avail_mb:-0} MB，至少需要 1100 MB）"
+		rm -f "$PACK" "$FID_FILE"
+		cat > "$PACK" || { rm -f "$PACK"; json_err "500 Internal Server Error" "写入安装包失败"; }
+		if ! tar -xOf "$PACK" manifest.json 2>/dev/null | grep -q '"efr32-smarthome"'; then
+			rm -f "$PACK"
+			json_err "400 Bad Request" "无效的安装包文件，请上传群内提供的 efr32-smarthome-offline.efr32"
+		fi
+		res=$(/usr/sbin/efr32-smarthome-ctl deploy_offline "$mode" "$PACK" "$proxy_name" 6053 2>/dev/null || echo "error")
+		printf 'Content-Type: application/json\r\n\r\n{"ok":true,"status":"%s","mode":"%s"}\n' "$res" "$mode"
+		;;
+esac
