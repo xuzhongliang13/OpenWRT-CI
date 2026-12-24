@@ -77,9 +77,7 @@ UPDATE_PACKAGE "netspeedtest" "sirpdboy/netspeedtest" "main" "" "homebox ookla-s
 UPDATE_PACKAGE "netwizard" "sirpdboy/luci-app-netwizard" "main"
 UPDATE_PACKAGE "timecontrol" "sirpdboy/luci-app-timecontrol" "main"
 
-UPDATE_PACKAGE "natmapt" "muink/openwrt-natmapt" "master"
 UPDATE_PACKAGE "stuntman" "muink/openwrt-stuntman" "master"
-UPDATE_PACKAGE "luci-app-natmapt" "muink/luci-app-natmapt" "master"
 
 UPDATE_PACKAGE "airpi3000m-fancontrol" "LianXia233/luci-app-airpi3000m-fancontrol" "main"
 UPDATE_PACKAGE "chfs" "LianXia233/luci-app-chfs" "main"
@@ -107,6 +105,10 @@ MIGRATE_RUST_PACKAGE_HELPERS() {
 }
 MIGRATE_RUST_PACKAGE_HELPERS
 
+# 自定义：OpenAppFilter 仅 SBE1V1K
+if [[ "${WRT_CONFIG}" == "IPQ95XX" ]]; then
+	UPDATE_PACKAGE "open-app-filter" "destan19/OpenAppFilter" "master" "" "luci-app-appfilter oaf"
+fi
 #更新软件包版本
 UPDATE_VERSION() {
 	local PKG_NAME=$1
