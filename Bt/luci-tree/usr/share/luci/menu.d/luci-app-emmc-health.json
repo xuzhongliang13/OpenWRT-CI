@@ -1,0 +1,15 @@
+{
+	"admin/system/emmc-health": {
+		"title": "eMMC 健康度",
+		"order": 56,
+		"action": {
+			"type": "view",
+			"path": "emmc/health"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-emmc-health"
+			]
+		}
+	}
+}
