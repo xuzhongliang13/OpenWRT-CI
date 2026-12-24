@@ -5,7 +5,11 @@
 			"ubus": {
 				"efr32-toolbox": [
 					"smarthome_status",
-					"smarthome_bt_scan"
+					"smarthome_bt_scan",
+					"smarthome_set_enabled",
+					"smarthome_sync_homekit",
+					"smarthome_skip_homekit",
+					"smarthome_reset_homekit"
 				]
 			}
 		},
