@@ -1,0 +1,27 @@
+{
+	"luci-app-efr32-smarthome": {
+		"description": "Grant ubus access for EFR32 Smart Home Hub (Bluetooth 5.3, Xiaomi BLE Mesh 2.0 proxy, Home Assistant and HomeKit bridge)",
+		"read": {
+			"ubus": {
+				"efr32-toolbox": [
+					"smarthome_status",
+					"smarthome_bt_scan"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"efr32-toolbox": [
+					"smarthome_bt_toggle",
+					"smarthome_deploy",
+					"smarthome_action",
+					"smarthome_sync_proxies",
+					"smarthome_set_enabled",
+					"smarthome_sync_homekit",
+					"smarthome_skip_homekit",
+					"smarthome_reset_homekit"
+				]
+			}
+		}
+	}
+}
