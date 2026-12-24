@@ -75,26 +75,94 @@ bt_toggle() {
 }
 
 bt_scan() {
+	local start end duration scan_out hints
 	if ! hciconfig hci0 >/dev/null 2>&1; then
-		echo '{"ok":false,"error":"内置蓝牙 hci0 未启动","devices":[]}'
+		echo '{"ok":false,"error":"内置蓝牙 hci0 未启动","devices":[],"duration":0}'
 		return 0
 	fi
-	# Run 5s BlueZ discovery and parse devices
-	timeout 5 bluetoothctl --timeout 5 scan on >/dev/null 2>&1 || true
-	bluetoothctl devices 2>/dev/null | awk '
-	BEGIN { printf "{\"ok\":true,\"devices\":["; first=1 }
+
+	start="$(date +%s)"
+	# Discovery output carries RSSI / TxPower hints that "devices" alone lacks.
+	scan_out="$(timeout 9 bluetoothctl --timeout 8 scan on 2>/dev/null || true)"
+	end="$(date +%s)"
+	duration=$(( end - start ))
+	[ "$duration" -ge 0 ] 2>/dev/null || duration=0
+
+	hints="/tmp/efr32-bt-scan-hints.$$"
+	printf '%s\n' "$scan_out" | awk '
+		/\[(NEW|CHG)\] Device / {
+			mac = ""; rssi = ""; txp = "";
+			for (i = 1; i <= NF; i++) {
+				if ($i ~ /^([0-9A-Fa-f][0-9A-Fa-f]:){5}[0-9A-Fa-f][0-9A-Fa-f]$/) mac = $i;
+				if ($i == "RSSI:" && (i + 1) <= NF && $(i + 1) ~ /^-?[0-9]+$/) rssi = $(i + 1);
+				if ($i == "TxPower:" && (i + 1) <= NF && $(i + 1) ~ /^-?[0-9]+$/) txp = $(i + 1);
+			}
+			if (mac != "") print mac "\t" rssi "\t" txp;
+		}' > "$hints"
+
+	bluetoothctl devices 2>/dev/null | awk -v HINTS="$hints" -v DUR="$duration" '
+	function jstr(s,    out, i, c) {
+		out = "";
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1);
+			if (c == "\\") out = out "\\\\";
+			else if (c == "\"") out = out "\\\"";
+			else if (c == "\t") out = out "\\t";
+			else if (c == "\r") out = out "\\r";
+			else if (c == "\n") out = out "\\n";
+			else out = out c;
+		}
+		return "\"" out "\"";
+	}
+	function num(v) { return (v ~ /^-?[0-9]+$/) ? v + 0 : "null"; }
+	BEGIN {
+		while ((getline l < HINTS) > 0) {
+			n = split(l, a, "\t");
+			if (a[1] == "") continue;
+			if (a[2] ~ /^-?[0-9]+$/) hint_rssi[a[1]] = a[2] + 0;
+			if (a[3] ~ /^-?[0-9]+$/) hint_txp[a[1]] = a[3] + 0;
+		}
+		close(HINTS);
+		printf "{\"ok\":true,\"duration\":%d,\"devices\":[", DUR + 0;
+		first = 1;
+	}
 	/^Device / {
-		mac=$2;
-		name="";
-		for (i=3; i<=NF; i++) name = (i==3 ? $i : name " " $i);
-		gsub(/\\/, "\\\\", name);
-		gsub(/"/, "\\\"", name);
+		mac = $2;
+		if (mac !~ /^([0-9A-Fa-f][0-9A-Fa-f]:){5}[0-9A-Fa-f][0-9A-Fa-f]$/) next;
+		name = "";
+		for (i = 3; i <= NF; i++) name = (i == 3 ? $i : name " " $i);
+		gsub(/[\t\r\n]/, " ", name);
+		alias = name; paired = 0; connected = 0;
+		uuids = ""; manuf = ""; appearance = "";
+		has_rssi = 0; has_txp = 0; rssi = ""; txp = "";
+		cmd = "bluetoothctl info " mac;
+		while ((cmd | getline line) > 0) {
+			sub(/^[[:space:]]+/, "", line);
+			if (line ~ /^Alias:/) { sub(/^Alias:[[:space:]]*/, "", line); alias = line; }
+			else if (line ~ /^Name:/) { sub(/^Name:[[:space:]]*/, "", line); if (line != "") name = line; }
+			else if (line ~ /^RSSI:/) { sub(/^RSSI:[[:space:]]*/, "", line); if (line ~ /^-?[0-9]+$/) { rssi = line + 0; has_rssi = 1; } }
+			else if (line ~ /^TxPower:/) { sub(/^TxPower:[[:space:]]*/, "", line); if (line ~ /^-?[0-9]+$/) { txp = line + 0; has_txp = 1; } }
+			else if (line ~ /^Paired:/) paired = (line ~ /yes/) ? 1 : 0;
+			else if (line ~ /^Connected:/) connected = (line ~ /yes/) ? 1 : 0;
+			else if (line ~ /^Appearance:/) { sub(/^Appearance:[[:space:]]*/, "", line); appearance = line; }
+			else if (line ~ /^ManufacturerData Key:/) { sub(/^ManufacturerData Key:[[:space:]]*/, "", line); manuf = line; }
+			else if (line ~ /^UUIDs:/) {
+				sub(/^UUIDs:[[:space:]]*/, "", line);
+				sub(/[[:space:]]*\(.*/, "", line);
+				if (line != "") uuids = (uuids == "" ? line : uuids ";" line);
+			}
+		}
+		close(cmd);
+		if (!has_rssi && (mac in hint_rssi)) rssi = hint_rssi[mac];
+		if (!has_txp && (mac in hint_txp)) txp = hint_txp[mac];
 		if (!first) printf ",";
-		first=0;
-		printf "{\"mac\":\"%s\",\"name\":\"%s\"}", mac, name;
+		first = 0;
+		printf "{\"mac\":%s,\"name\":%s,\"alias\":%s,\"rssi\":%s,\"txpower\":%s,\"paired\":%d,\"connected\":%d,\"uuids\":%s,\"manufacturer\":%s,\"appearance\":%s}", \
+			jstr(mac), jstr(name), jstr(alias), num(rssi), num(txp), paired, connected, jstr(uuids), jstr(manuf), jstr(appearance);
 	}
 	END { printf "]}\n" }
 	'
+	rm -f "$hints"
 }
 
 deploy_worker() {
