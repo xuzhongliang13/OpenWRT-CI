@@ -41,6 +41,20 @@ function friendlyBleName(name) {
 	return { label: name, isMi: false };
 }
 
+function signalBars(rssi) {
+	var lvl = 0;
+	if (typeof rssi === 'number') {
+		if (rssi >= -55) lvl = 4;
+		else if (rssi >= -70) lvl = 3;
+		else if (rssi >= -85) lvl = 2;
+		else lvl = 1;
+	}
+	var bars = [];
+	for (var i = 1; i <= 4; i++)
+		bars.push(E('span', { 'class': 'w4-ble-bar' + (i <= lvl ? ' on' : ''), style: 'height:' + (3 + i * 2) + 'px' }));
+	return E('span', { 'class': 'w4-ble-bars', title: (typeof rssi === 'number') ? (rssi + ' dBm') : '信号未知' }, bars);
+}
+
 function parseDeployStage(logText) {
 	var t = logText || '';
 	if (/4\/4|全部完成|已启动/.test(t)) return { pct: 92, label: '4/4 正在释放预装插件并启动智能中枢...' };
@@ -182,8 +196,11 @@ function injectStyles() {
 		'.w4-node-left{display:flex;align-items:center;gap:8px;font-weight:600;color:#1d1d1f}',
 		'.w4-node-tag{font-size:11px;font-weight:600;color:#6e6e73}',
 		'.w4-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;padding-top:8px}',
-		/* Advanced Collapsible Drawer */
-		'.w4-adv-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}',
+		/* Sub-page Tabs */
+		'.w4-tabs{display:flex;gap:4px;margin:0 0 18px;padding:4px;background:#eef0f4;border-radius:12px;width:fit-content;max-width:100%}',
+		'.w4-tab{border:0;background:transparent;color:#6e6e73;font-size:13px;font-weight:600;padding:8px 18px;border-radius:9px;cursor:pointer;white-space:nowrap}',
+		'.w4-tab-on{background:#fff;color:#1d1d1f;box-shadow:0 1px 4px rgba(0,0,0,.08)}',
+		'.w4-adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}',
 		'@media(max-width:860px){.w4-adv-grid{grid-template-columns:1fr}}',
 		'.w4-adv-card{background:#fff;border:1px solid rgba(0,0,0,.07);border-radius:18px;padding:16px 18px;display:flex;flex-direction:column;height:100%;box-shadow:0 2px 12px rgba(0,0,0,.03)}',
 		'.w4-kv-list{display:flex;flex-direction:column;gap:7px;margin-bottom:14px;flex:1}',
@@ -196,7 +213,20 @@ function injectStyles() {
 		'.w4-ble-top{display:flex;align-items:center;justify-content:space-between;gap:6px}',
 		'.w4-ble-name{font-size:13px;font-weight:600;color:#1d1d1f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
 		'.w4-mi-tag{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:#ffefe5;color:#ff6900;flex-shrink:0}',
-		'.w4-ble-mac{font-size:11px;color:#86868b;font-family:ui-monospace,monospace;margin-top:2px}'
+		'.w4-ble-mac{font-size:11px;color:#86868b;font-family:ui-monospace,monospace;margin-top:2px}',
+		/* BLE scan details + merged Bluetooth status */
+		'.w4-ble-line{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px}',
+		'.w4-ble-rssi{font-size:11px;font-weight:700;font-family:ui-monospace,monospace;color:#1d1d1f}',
+		'.w4-ble-bars{display:inline-flex;align-items:flex-end;gap:2px;height:11px}',
+		'.w4-ble-bar{width:3px;background:#d2d2d7;border-radius:1px}',
+		'.w4-ble-bar.on{background:#34c759}',
+		'.w4-ble-badge{display:inline-block;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:#e8f5ec;color:#1a7f37;margin-top:6px}',
+		'.w4-ble-badge.conn{background:#e5f0ff;color:#0066cc}',
+		'.w4-ble-meta{font-size:10px;color:#86868b;margin-top:5px;line-height:1.35}',
+		'.w4-scan-err{font-size:12px;color:#c0392b;background:#fff2f0;border-radius:10px;padding:9px 12px;margin-top:12px}',
+		'.w4-scan-sum{font-size:11px;color:#86868b;font-weight:400;margin-left:8px}',
+		'.w4-bt-log{white-space:pre-wrap;margin:10px 0 0;padding:9px 11px;border-radius:10px;background:#f5f5f7;color:#48484a;font-size:11px;line-height:1.45;max-height:180px;overflow:auto}',
+		'.w4-ble-tip{font-size:11px;color:#86868b;margin-top:10px;line-height:1.45}'
 	].join('');
 	document.head.appendChild(st);
 }
@@ -209,10 +239,13 @@ return view.extend({
 	manualStep: null,
 	forceWizard: false,
 	forceRolePick: false,
-	showAdvanced: false,
+	activeTab: 'overview',
 	showDeployLog: false,
 	showQrModal: false,
 	lastScanDevices: null,
+	lastScanError: null,
+	lastScanDuration: 0,
+	showBtLog: false,
 	selectedFile: null,
 	uploading: false,
 	uploadCancel: false,
@@ -258,6 +291,7 @@ return view.extend({
 
 	renderContent: function(data) {
 		var self = this;
+		this.lastData = data;
 		var enabled = (data && data.enabled !== false);
 		var bt = (data && data.bt) || {};
 		var dk = (data && data.docker) || {};
@@ -311,16 +345,24 @@ return view.extend({
 				E('p', { 'class': 'w4-sub' }, subText)
 			]),
 			E('div', { 'class': 'w4-top-right' }, [
-				(enabled && isDeployed) ? E('button', {
-					'class': 'w4-btn w4-btn-gray w4-btn-sm',
-					click: function() { self.showAdvanced = !self.showAdvanced; self.renderContent(data); }
-				}, this.showAdvanced ? '收起高级诊断 ▴' : '高级诊断 ▾') : '',
 				E('label', { 'class': 'w4-switch', title: '启用或关闭智能家居中枢' }, [
 					masterChk,
 					E('span', { 'class': 'w4-slider' })
 				])
 			])
 		]));
+
+		/* === Sub-page Navigation (one main menu, multiple sub-pages) === */
+		children.push(E('div', { 'class': 'w4-tabs' }, [
+			[ 'overview', '总览' ],
+			[ 'bt', '蓝牙 5.3' ],
+			[ 'ops', '高级设置' ]
+		].map(function(t) {
+			return E('button', {
+				'class': 'w4-tab' + (self.activeTab === t[0] ? ' w4-tab-on' : ''),
+				click: function() { self.activeTab = t[0]; self.renderContent(self.lastData || data); }
+			}, t[1]);
+		})));
 
 		/* === OFF State === */
 		if (!enabled) {
@@ -810,17 +852,30 @@ return view.extend({
 			}
 		}
 
-		/* === Collapsible Advanced Geek Drawer (Hidden by Default!) === */
-		if (this.showAdvanced) {
+		/* === Sub-page: 蓝牙 5.3 (EFR32MG21) === */
+		if (this.activeTab === 'bt') {
+			var btRows = [
+				[ '蓝牙开关', bt.enabled ? '开启' : '关闭' ],
+				[ '/dev/vhci (内核 VHCI)', bt.vhci ? '存在' : '缺失' ],
+				[ 'hci0 控制器', bt.hci ? '已注册' : '未出现' ],
+				[ 'hci0 状态', bt.up ? 'UP RUNNING' : (bt.hci ? 'DOWN' : '-') ],
+				[ 'BD Address', bt.mac || '-' ],
+				[ 'cpcd', bt.cpcd ? '运行中' : '未运行' ],
+				[ 'cpc-hci-bridge', bt.bridge ? '运行中' : '未运行' ],
+				[ 'bluetoothd', bt.daemon ? '运行中' : '未运行' ],
+				[ 'ECDH 绑定密钥', bt.key ? '已生成' : '未生成（首次启动自动创建）' ]
+			];
 			var advBt = E('div', { 'class': 'w4-adv-card' }, [
 				E('div', { 'class': 'w4-card-head', style: 'margin-bottom:12px' }, [
-					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, '内置蓝牙 5.3'),
+					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, '内置蓝牙 5.3（EFR32MG21）'),
 					bt.up ? statusPill('hci0 在线', 'w4-st-ok') : statusPill('未启动', 'w4-st-off')
 				]),
-				E('div', { 'class': 'w4-kv-list' }, [
-					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, '芯片'), E('span', { 'class': 'w4-v' }, 'EFR32MG21') ]),
-					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, 'MAC'), E('span', { 'class': 'w4-v' }, bt.mac || '--') ])
-				]),
+				E('div', { 'class': 'w4-kv-list' }, btRows.map(function(r) {
+					return E('div', { 'class': 'w4-kv' }, [
+						E('span', { 'class': 'w4-k' }, r[0]),
+						E('span', { 'class': 'w4-v' }, r[1])
+					]);
+				})),
 				E('div', { 'class': 'w4-actions' }, [
 					E('button', {
 						'class': 'w4-btn w4-btn-blue w4-btn-sm',
@@ -832,6 +887,13 @@ return view.extend({
 								ev.target.disabled = false;
 								ev.target.textContent = '扫描周边';
 								self.lastScanDevices = (res && res.devices) || [];
+								self.lastScanError = (res && !res.ok) ? (res.error || '扫描失败，请检查 hci0 与 bluetoothd 状态') : null;
+								self.lastScanDuration = (res && res.duration) || 0;
+								self.renderContent(data);
+							}).catch(function(e) {
+								ev.target.disabled = false;
+								ev.target.textContent = '扫描周边';
+								self.lastScanError = '扫描请求失败：' + ((e && e.message) ? e.message : 'ubus 调用异常');
 								self.renderContent(data);
 							});
 						}
@@ -839,10 +901,54 @@ return view.extend({
 					E('button', {
 						'class': 'w4-btn w4-btn-gray w4-btn-sm',
 						click: function() { callBtToggle(!bt.enabled).then(function() { return callStatus(); }).then(function(d) { self.renderContent(d); }); }
-					}, bt.enabled ? '关闭蓝牙' : '开启蓝牙')
-				])
+					}, bt.enabled ? '关闭蓝牙' : '开启蓝牙'),
+					E('button', {
+						'class': 'w4-btn w4-btn-gray w4-btn-sm',
+						click: function() { self.showBtLog = !self.showBtLog; self.renderContent(data); }
+					}, self.showBtLog ? '收起蓝牙日志 ▴' : '蓝牙日志 ▾')
+				]),
+				self.showBtLog ? E('pre', { 'class': 'w4-bt-log' }, bt.log || '(暂无相关日志)') : '',
+				E('div', { 'class': 'w4-ble-tip' }, '链路：/dev/ttyMSM2 → CPC → cpcd → cpc-hci-bridge → /dev/vhci → hci0 → bluetoothd。首次刷机约需 10~30 秒完成 ECDH 绑定并出现 hci0；关闭蓝牙会把 EFR32 保持在复位状态。')
 			]);
 
+			children.push(advBt);
+			children.push((this.lastScanDevices !== null || this.lastScanError) ? E('div', { 'class': 'w4-card', style: 'margin-top:16px' }, [
+					E('div', { 'class': 'w4-card-head', style: 'margin-bottom:10px' }, [
+						E('span', { 'class': 'w4-card-t', style: 'font-size:15px' }, '周边蓝牙扫描结果（共 ' + (this.lastScanDevices || []).length + ' 台）'),
+						E('span', { 'class': 'w4-scan-sum' }, this.lastScanDuration ? ('耗时 ' + this.lastScanDuration + ' 秒 · 按信号强度排序') : '')
+					]),
+					this.lastScanError ? E('div', { 'class': 'w4-scan-err' }, this.lastScanError) : '',
+					E('div', { 'class': 'w4-ble-grid' }, (this.lastScanDevices || []).slice().sort(function(a, b) {
+						var ra = (typeof a.rssi === 'number') ? a.rssi : -999;
+						var rb = (typeof b.rssi === 'number') ? b.rssi : -999;
+						return rb - ra;
+					}).map(function(d) {
+						var f = friendlyBleName(d.name || d.alias);
+						var svc = (d.uuids || '').split(';').filter(function(x) { return x; });
+						var meta = [];
+						if (svc.length) meta.push(svc.length + ' 项服务');
+						if (d.manufacturer) meta.push('厂商 ' + d.manufacturer);
+						if (d.appearance) meta.push(d.appearance);
+						if (typeof d.txpower === 'number') meta.push('发射功率 ' + d.txpower + ' dBm');
+						return E('div', { 'class': 'w4-ble-item' }, [
+							E('div', { 'class': 'w4-ble-top' }, [
+								E('span', { 'class': 'w4-ble-name', title: (d.name || d.alias || d.mac) }, f.label),
+								f.isMi ? E('span', { 'class': 'w4-mi-tag' }, '小米') : ''
+							]),
+							E('div', { 'class': 'w4-ble-mac' }, d.mac),
+							E('div', { 'class': 'w4-ble-line' }, [
+								E('span', { 'class': 'w4-ble-rssi' }, (typeof d.rssi === 'number') ? (d.rssi + ' dBm') : '信号未知'),
+								signalBars(d.rssi)
+							]),
+							d.connected ? E('span', { 'class': 'w4-ble-badge conn' }, '已连接') : (d.paired ? E('span', { 'class': 'w4-ble-badge' }, '已配对') : ''),
+							meta.length ? E('div', { 'class': 'w4-ble-meta' }, meta.join(' · ')) : ''
+						]);
+					}))
+				]) : '');
+		}
+
+		/* === Sub-page: 高级设置 === */
+		if (this.activeTab === 'ops') {
 			var advHa = E('div', { 'class': 'w4-adv-card' }, [
 				E('div', { 'class': 'w4-card-head', style: 'margin-bottom:12px' }, [
 					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, 'Home Assistant'),
@@ -882,23 +988,10 @@ return view.extend({
 					E('span', { 'class': 'w4-card-t', style: 'font-size:15px' }, '高级运维与硬件诊断'),
 					E('button', {
 						'class': 'w4-btn w4-btn-gray w4-btn-sm',
-						click: function() { self.forceRolePick = true; self.renderContent(data); }
+						click: function() { self.forceRolePick = true; self.renderContent(self.lastData || data); }
 					}, '重新部署 / 切换角色')
 				]),
-				E('div', { 'class': 'w4-adv-grid' }, [ advBt, advHa, advProxy ]),
-				(this.lastScanDevices !== null) ? E('div', { style: 'margin-top:16px' }, [
-					E('div', { style: 'font-size:13px;font-weight:700;margin-bottom:8px' }, '周边蓝牙扫描结果（共 ' + this.lastScanDevices.length + ' 台）'),
-					E('div', { 'class': 'w4-ble-grid' }, this.lastScanDevices.map(function(d) {
-						var f = friendlyBleName(d.name);
-						return E('div', { 'class': 'w4-ble-item' }, [
-							E('div', { 'class': 'w4-ble-top' }, [
-								E('span', { 'class': 'w4-ble-name', title: d.name || d.mac }, f.label),
-								f.isMi ? E('span', { 'class': 'w4-mi-tag' }, '小米') : ''
-							]),
-							E('div', { 'class': 'w4-ble-mac' }, d.mac)
-						]);
-					}))
-				]) : ''
+				E('div', { 'class': 'w4-adv-grid' }, [ advHa, advProxy ])
 			]));
 		}
 
