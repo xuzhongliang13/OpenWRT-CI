@@ -41,26 +41,12 @@ function friendlyBleName(name) {
 	return { label: name, isMi: false };
 }
 
-function signalBars(rssi) {
-	var lvl = 0;
-	if (typeof rssi === 'number') {
-		if (rssi >= -55) lvl = 4;
-		else if (rssi >= -70) lvl = 3;
-		else if (rssi >= -85) lvl = 2;
-		else lvl = 1;
-	}
-	var bars = [];
-	for (var i = 1; i <= 4; i++)
-		bars.push(E('span', { 'class': 'w4-ble-bar' + (i <= lvl ? ' on' : ''), style: 'height:' + (3 + i * 2) + 'px' }));
-	return E('span', { 'class': 'w4-ble-bars', title: (typeof rssi === 'number') ? (rssi + ' dBm') : '信号未知' }, bars);
-}
-
 function parseDeployStage(logText) {
 	var t = logText || '';
-	if (/4\/4|全部完成|已启动/.test(t)) return { pct: 92, label: '4/4 正在释放预装插件并启动智能中枢...' };
-	if (/3\/4|Home Assistant/i.test(t)) return { pct: 66, label: '3/4 正在离线导入 Home Assistant 智能中枢镜像...' };
-	if (/2\/4|蓝牙 Mesh/i.test(t)) return { pct: 38, label: '2/4 正在离线导入蓝牙 Mesh 2.0 代理镜像...' };
-	return { pct: 15, label: '1/4 正在校验离线安装包并准备底层环境...' };
+	if (/Home Assistant 启动完成|容器已启动|部署完成/.test(t)) return { pct: 92, label: '4/4 正在初始化智能中枢并生成苹果家庭配对码...' };
+	if (/正在拉取 Home Assistant|正在启动 Home Assistant/.test(t)) return { pct: 68, label: '3/4 正在导入 Home Assistant 智能中枢镜像...' };
+	if (/正在预装|已预装|configuration\.yaml/.test(t)) return { pct: 44, label: '2/4 正在预装米家 / 蓝牙 Mesh 2.0 集成并生成配置...' };
+	return { pct: 15, label: '1/4 正在校验底层环境并拉取蓝牙 Mesh 2.0 代理镜像...' };
 }
 
 function copyText(text) {
@@ -196,11 +182,8 @@ function injectStyles() {
 		'.w4-node-left{display:flex;align-items:center;gap:8px;font-weight:600;color:#1d1d1f}',
 		'.w4-node-tag{font-size:11px;font-weight:600;color:#6e6e73}',
 		'.w4-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;padding-top:8px}',
-		/* Sub-page Tabs */
-		'.w4-tabs{display:flex;gap:4px;margin:0 0 18px;padding:4px;background:#eef0f4;border-radius:12px;width:fit-content;max-width:100%}',
-		'.w4-tab{border:0;background:transparent;color:#6e6e73;font-size:13px;font-weight:600;padding:8px 18px;border-radius:9px;cursor:pointer;white-space:nowrap}',
-		'.w4-tab-on{background:#fff;color:#1d1d1f;box-shadow:0 1px 4px rgba(0,0,0,.08)}',
-		'.w4-adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}',
+		/* Advanced Collapsible Drawer */
+		'.w4-adv-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}',
 		'@media(max-width:860px){.w4-adv-grid{grid-template-columns:1fr}}',
 		'.w4-adv-card{background:#fff;border:1px solid rgba(0,0,0,.07);border-radius:18px;padding:16px 18px;display:flex;flex-direction:column;height:100%;box-shadow:0 2px 12px rgba(0,0,0,.03)}',
 		'.w4-kv-list{display:flex;flex-direction:column;gap:7px;margin-bottom:14px;flex:1}',
@@ -213,20 +196,7 @@ function injectStyles() {
 		'.w4-ble-top{display:flex;align-items:center;justify-content:space-between;gap:6px}',
 		'.w4-ble-name{font-size:13px;font-weight:600;color:#1d1d1f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
 		'.w4-mi-tag{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:#ffefe5;color:#ff6900;flex-shrink:0}',
-		'.w4-ble-mac{font-size:11px;color:#86868b;font-family:ui-monospace,monospace;margin-top:2px}',
-		/* BLE scan details + merged Bluetooth status */
-		'.w4-ble-line{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px}',
-		'.w4-ble-rssi{font-size:11px;font-weight:700;font-family:ui-monospace,monospace;color:#1d1d1f}',
-		'.w4-ble-bars{display:inline-flex;align-items:flex-end;gap:2px;height:11px}',
-		'.w4-ble-bar{width:3px;background:#d2d2d7;border-radius:1px}',
-		'.w4-ble-bar.on{background:#34c759}',
-		'.w4-ble-badge{display:inline-block;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:#e8f5ec;color:#1a7f37;margin-top:6px}',
-		'.w4-ble-badge.conn{background:#e5f0ff;color:#0066cc}',
-		'.w4-ble-meta{font-size:10px;color:#86868b;margin-top:5px;line-height:1.35}',
-		'.w4-scan-err{font-size:12px;color:#c0392b;background:#fff2f0;border-radius:10px;padding:9px 12px;margin-top:12px}',
-		'.w4-scan-sum{font-size:11px;color:#86868b;font-weight:400;margin-left:8px}',
-		'.w4-bt-log{white-space:pre-wrap;margin:10px 0 0;padding:9px 11px;border-radius:10px;background:#f5f5f7;color:#48484a;font-size:11px;line-height:1.45;max-height:180px;overflow:auto}',
-		'.w4-ble-tip{font-size:11px;color:#86868b;margin-top:10px;line-height:1.45}'
+		'.w4-ble-mac{font-size:11px;color:#86868b;font-family:ui-monospace,monospace;margin-top:2px}'
 	].join('');
 	document.head.appendChild(st);
 }
@@ -236,22 +206,16 @@ return view.extend({
 	handleSave: null,
 	handleReset: null,
 	selectedMode: null,
+	selectedMirror: null,
+	showBtLog: false,
 	manualStep: null,
 	forceWizard: false,
 	forceRolePick: false,
-	activeTab: 'overview',
+	showAdvanced: false,
 	showDeployLog: false,
 	showQrModal: false,
 	lastScanDevices: null,
-	lastScanError: null,
-	lastScanDuration: 0,
-	showBtLog: false,
 	selectedFile: null,
-	uploading: false,
-	uploadCancel: false,
-	uploadPct: 0,
-	uploadSpeed: '',
-	uploadDetail: '',
 
 	load: function() {
 		return callStatus();
@@ -291,7 +255,6 @@ return view.extend({
 
 	renderContent: function(data) {
 		var self = this;
-		this.lastData = data;
 		var enabled = (data && data.enabled !== false);
 		var bt = (data && data.bt) || {};
 		var dk = (data && data.docker) || {};
@@ -345,24 +308,16 @@ return view.extend({
 				E('p', { 'class': 'w4-sub' }, subText)
 			]),
 			E('div', { 'class': 'w4-top-right' }, [
+				(enabled && isDeployed) ? E('button', {
+					'class': 'w4-btn w4-btn-gray w4-btn-sm',
+					click: function() { self.showAdvanced = !self.showAdvanced; self.renderContent(data); }
+				}, this.showAdvanced ? '收起高级诊断 ▴' : '高级诊断 ▾') : '',
 				E('label', { 'class': 'w4-switch', title: '启用或关闭智能家居中枢' }, [
 					masterChk,
 					E('span', { 'class': 'w4-slider' })
 				])
 			])
 		]));
-
-		/* === Sub-page Navigation (one main menu, multiple sub-pages) === */
-		children.push(E('div', { 'class': 'w4-tabs' }, [
-			[ 'overview', '总览' ],
-			[ 'bt', '蓝牙 5.3' ],
-			[ 'ops', '高级设置' ]
-		].map(function(t) {
-			return E('button', {
-				'class': 'w4-tab' + (self.activeTab === t[0] ? ' w4-tab-on' : ''),
-				click: function() { self.activeTab = t[0]; self.renderContent(self.lastData || data); }
-			}, t[1]);
-		})));
 
 		/* === OFF State === */
 		if (!enabled) {
@@ -380,40 +335,21 @@ return view.extend({
 			return;
 		}
 
-		/* === STATE A: Welcome Role Picker / Uploading / Deploying === */
-		if (!isDeployed || this.forceRolePick || isDeploying || this.uploading) {
-			if (this.uploading) {
-				children.push(E('div', { 'class': 'w4-card' }, [
-					E('div', { 'class': 'w4-card-head' }, [
-						E('h3', { 'class': 'w4-card-t' }, '正在分片上传离线安装包（支持断点续传）'),
-						statusPill(this.uploadPct + '%', 'w4-st-warn')
-					]),
-					E('div', { style: 'font-size:14px;font-weight:600;color:#1d1d1f' },
-						(this.uploadDetail || ('正在流式写入 eMMC：' + this.uploadPct + '%')) + (this.uploadSpeed ? (' · ' + this.uploadSpeed) : '')),
-					E('div', { 'class': 'w4-prog-track' }, [
-						E('div', { 'class': 'w4-prog-fill', style: 'width:' + this.uploadPct + '%' })
-					]),
-					E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px' }, [
-						E('span', { style: 'font-size:12px;color:#86868b' }, '每 8 MB 自动分片校验并落盘 eMMC，若网络波动会自动重试；中断后重新选同一文件可断点续传。'),
-						E('button', {
-							'class': 'w4-btn w4-btn-gray w4-btn-sm',
-							click: function() { self.uploadCancel = true; }
-						}, '暂停 / 取消')
-					])
-				]));
-			} else if (isDeploying) {
+		/* === STATE A: Welcome Role Picker / Deploying (self-hosted HA) === */
+		if (!isDeployed || this.forceRolePick || isDeploying) {
+			if (isDeploying) {
 				var stg = parseDeployStage(dep.log);
 				children.push(E('div', { 'class': 'w4-card' }, [
 					E('div', { 'class': 'w4-card-head' }, [
-						E('h3', { 'class': 'w4-card-t' }, '正在离线解压部署，请稍候 1~2 分钟'),
-						statusPill('离线安装中', 'w4-st-warn')
+						E('h3', { 'class': 'w4-card-t' }, '正在部署智能家居中枢，请稍候 1~2 分钟'),
+						statusPill('部署中', 'w4-st-warn')
 					]),
 					E('div', { style: 'font-size:14px;font-weight:600;color:#1d1d1f' }, stg.label),
 					E('div', { 'class': 'w4-prog-track' }, [
 						E('div', { 'class': 'w4-prog-fill', style: 'width:' + stg.pct + '%' })
 					]),
-					E('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, [
-						E('span', { style: 'font-size:12px;color:#86868b' }, '安装完成后会自动清理安装包释放空间并进入下一步引导'),
+					E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px' }, [
+						E('span', { style: 'font-size:12px;color:#86868b' }, '部署完成后会自动进入下一步引导，无需上传任何离线安装包'),
 						E('button', {
 							'class': 'w4-btn w4-btn-link w4-btn-sm',
 							click: function() { self.showDeployLog = !self.showDeployLog; self.renderContent(data); }
@@ -422,29 +358,25 @@ return view.extend({
 					this.showDeployLog ? E('pre', { 'class': 'w4-log' }, dep.log || '准备中...') : ''
 				]));
 			} else {
-				var fileInput = E('input', {
-					type: 'file',
-					accept: '.efr32,.tar,.gz',
-					style: 'display:none',
-					change: function(ev) {
-						self.selectedFile = (ev.target.files && ev.target.files[0]) || null;
-						self.renderContent(data);
-					}
-				});
-
-				var fileLabel = self.selectedFile
-					? (self.selectedFile.name + ' (' + (self.selectedFile.size / 1048576).toFixed(1) + ' MB)')
-					: '尚未选择文件（支持 .efr32 / .tar.gz 离线包）';
+				var curMirror = self.selectedMirror || cfg.mirror || 'direct';
+				var mirrorSel = E('select', {
+					'class': 'w4-select',
+					change: function(ev) { self.selectedMirror = ev.target.value; }
+				}, [
+					E('option', { value: 'direct', selected: curMirror === 'direct' ? 'selected' : null }, '直连 ghcr.io（推荐）'),
+					E('option', { value: 'cn_nju', selected: curMirror === 'cn_nju' ? 'selected' : null }, '南大镜像加速'),
+					E('option', { value: 'cn_ghproxy', selected: curMirror === 'cn_ghproxy' ? 'selected' : null }, 'gh-proxy 加速')
+				]);
 
 				children.push(E('div', { 'class': 'w4-card' }, [
 					E('div', { 'class': 'w4-card-head', style: 'margin-bottom:6px' }, [
-						E('h3', { 'class': 'w4-card-t', style: 'font-size:18px' }, '选择角色并上传离线扩展包'),
+						E('h3', { 'class': 'w4-card-t', style: 'font-size:18px' }, '选择角色并一键部署智能家居中枢'),
 						this.forceRolePick ? E('button', {
 							'class': 'w4-btn w4-btn-gray w4-btn-sm',
 							click: function() { self.forceRolePick = false; self.renderContent(data); }
 						}, '返回') : ''
 					]),
-					E('p', { style: 'font-size:13px;color:#6e6e73;margin:0' }, '本固件已预置 EFR32MG21 蓝牙 5.3 驱动。全屋只需 1 台选「主中枢」，其余子路由选「蓝牙扩展节点」，上传离线包即可免外网一键离线部署。'),
+					E('p', { style: 'font-size:13px;color:#6e6e73;margin:0' }, '本固件已预置 EFR32MG21 蓝牙 5.3 驱动。全屋只需 1 台选「主中枢」，其余子路由选「蓝牙扩展节点」，一键部署官方 Home Assistant 与蓝牙 Mesh 2.0 代理，无需上传离线包。'),
 					E('div', { 'class': 'w4-role-grid' }, [
 						E('div', {
 							'class': 'w4-role' + (this.selectedMode === 'hub' ? ' active' : ''),
@@ -454,7 +386,7 @@ return view.extend({
 								E('span', { 'class': 'w4-role-t' }, '🏠 设为主中枢'),
 								E('span', { 'class': 'w4-role-tag' }, '全屋选 1 台')
 							]),
-							E('div', { 'class': 'w4-role-d' }, '离线导入 Home Assistant 中枢 + 蓝牙 Mesh 2.0 代理 + 米家/苹果家庭双引擎，全程零外网依赖。')
+							E('div', { 'class': 'w4-role-d' }, '直接部署 Home Assistant 中枢 + 蓝牙 Mesh 2.0 代理 + 米家/苹果家庭双引擎，配置持久保存在本机 eMMC。')
 						]),
 						E('div', {
 							'class': 'w4-role' + (this.selectedMode === 'proxy' ? ' active' : ''),
@@ -464,146 +396,29 @@ return view.extend({
 								E('span', { 'class': 'w4-role-t' }, '📡 设为蓝牙扩展节点'),
 								E('span', { 'class': 'w4-role-tag w4-role-tag-g' }, '子路由专用 · 仅 24MB')
 							]),
-							E('div', { 'class': 'w4-role-d' }, '仅导入轻量蓝牙代理放大房间蓝牙信号，主中枢自动接管，部署完即结束，无需注册与扫码。')
+							E('div', { 'class': 'w4-role-d' }, '仅部署轻量蓝牙代理放大房间蓝牙信号，主中枢自动接管，部署完即结束，无需注册与扫码。')
 						])
 					]),
 					E('div', { 'class': 'w4-deploy-bar' }, [
-						fileInput,
 						E('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' }, [
-							E('button', {
-								'class': 'w4-btn w4-btn-gray',
-								click: function() { fileInput.click(); }
-							}, '选择离线安装包 (.efr32)'),
-							E('span', { style: 'font-size:12px;color:#515154;font-weight:600' }, fileLabel)
+							E('span', { style: 'font-size:12px;color:#515154;font-weight:600' }, '镜像源'),
+							mirrorSel
 						]),
 						E('button', {
 							'class': 'w4-btn w4-btn-blue w4-btn-lg',
-							disabled: self.selectedFile ? null : 'disabled',
 							click: function() {
-								if (!self.selectedFile) return;
-								var file = self.selectedFile;
 								var mode = self.selectedMode;
-								var proxyName = cfg.proxy_name || '';
-								var CHUNK = 8 * 1024 * 1024;
-								var fid = String(file.size) + '_' + String(file.lastModified || 0);
-								var sid = (typeof rpc.getSessionID === 'function' && rpc.getSessionID()) || (window.L && L.env && L.env.sessionid) || '';
-								var sidQ = '&sid=' + encodeURIComponent(sid);
-								var totalMb = (file.size / 1048576).toFixed(1);
-
-								self.uploading = true;
-								self.uploadCancel = false;
-								self.uploadPct = 0;
-								self.uploadSpeed = '';
-								self.uploadDetail = '正在检查断点续传进度...';
-								self.forceRolePick = false;
-								self.renderContent(data);
-
-								function apiReq(method, url, body, onProg) {
-									return new Promise(function(resolve, reject) {
-										var xhr = new XMLHttpRequest();
-										xhr.open(method, url, true);
-										xhr.timeout = 45000;
-										if (body) xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-										if (onProg && xhr.upload) xhr.upload.onprogress = onProg;
-										xhr.onload = function() {
-											try {
-												var j = JSON.parse(xhr.responseText || '{}');
-												if (xhr.status >= 200 && xhr.status < 300 && j.ok) resolve(j);
-												else reject(new Error(j.error || ('HTTP ' + xhr.status)));
-											} catch (e) {
-												reject(new Error('响应解析失败 (HTTP ' + xhr.status + ')'));
-											}
-										};
-										xhr.onerror = function() { reject(new Error('网络波动')); };
-										xhr.ontimeout = function() { reject(new Error('分片超时')); };
-										xhr.send(body || null);
-									});
-								}
-
-								function sleepMs(ms) {
-									return new Promise(function(r) { setTimeout(r, ms); });
-								}
-
-								(async function() {
-									try {
-										var pr = await apiReq('GET', '/cgi-bin/efr32-smarthome-upload?action=probe&fid=' + encodeURIComponent(fid) + sidQ);
-										var offset = Number(pr.offset || 0);
-										if (offset > file.size) offset = 0;
-										var startOffset = offset;
-										var tStart = Date.now();
-										if (offset > 0) {
-											self.uploadPct = Math.round((offset / file.size) * 100);
-											self.uploadDetail = '检测到断点，从 ' + (offset / 1048576).toFixed(1) + ' / ' + totalMb + ' MB 继续续传...';
-											self.renderContent(data);
-										}
-
-										while (offset < file.size) {
-											if (self.uploadCancel) {
-												throw new Error('已暂停上传（断点已保存在路由器，下次选同一文件可继续续传）');
-											}
-											var end = Math.min(file.size, offset + CHUNK);
-											var slice = file.slice(offset, end);
-											var tries = 0;
-											var res = null;
-											while (tries < 5) {
-												try {
-													var curBase = offset;
-													res = await apiReq(
-														'POST',
-														'/cgi-bin/efr32-smarthome-upload?action=chunk&fid=' + encodeURIComponent(fid) + '&offset=' + curBase + sidQ,
-														slice,
-														function(ev) {
-															if (!ev.lengthComputable) return;
-															var doneBytes = curBase + ev.loaded;
-															self.uploadPct = Math.min(99, Math.round((doneBytes / file.size) * 100));
-															var sec = Math.max(0.2, (Date.now() - tStart) / 1000);
-															self.uploadSpeed = ((doneBytes - startOffset) / 1048576 / sec).toFixed(1) + ' MB/s';
-															self.uploadDetail = '已传 ' + (doneBytes / 1048576).toFixed(1) + ' / ' + totalMb + ' MB';
-															self.renderContent(data);
-														}
-													);
-													break;
-												} catch (err) {
-													tries++;
-													if (tries >= 5) throw err;
-													self.uploadDetail = '网络波动，正在自动重试当前分片（第 ' + tries + '/5 次）...';
-													self.renderContent(data);
-													await sleepMs(1500);
-													try {
-														var rp = await apiReq('GET', '/cgi-bin/efr32-smarthome-upload?action=probe&fid=' + encodeURIComponent(fid) + sidQ);
-														if (rp && typeof rp.offset === 'number' && rp.offset <= file.size) {
-															offset = rp.offset;
-															end = Math.min(file.size, offset + CHUNK);
-															slice = file.slice(offset, end);
-														}
-													} catch (e2) {}
-												}
-											}
-											offset = (res && typeof res.offset === 'number') ? res.offset : end;
-											self.uploadPct = Math.min(99, Math.round((offset / file.size) * 100));
-											self.uploadDetail = '已传 ' + (offset / 1048576).toFixed(1) + ' / ' + totalMb + ' MB';
-											self.renderContent(data);
-										}
-
-										self.uploadPct = 100;
-										self.uploadDetail = '上传完毕，正在校验离线包并启动部署...';
-										self.renderContent(data);
-										await apiReq('POST', '/cgi-bin/efr32-smarthome-upload?action=finish&mode=' + encodeURIComponent(mode) + '&proxy_name=' + encodeURIComponent(proxyName) + sidQ);
-										self.uploading = false;
-										self.selectedFile = null;
-										ui.addNotification(null, E('p', '离线包上传校验通过，已开始离线部署！'), 'info');
-									} catch (e) {
-										self.uploading = false;
-										ui.addNotification(null, E('p', '上传暂停/失败：' + (e && e.message ? e.message : e) + '（再次点击上传可自动断点续传）'), 'warning');
-									}
-									callStatus().then(function(d) { self.renderContent(d); });
-								})();
+								var mirror = self.selectedMirror || cfg.mirror || 'direct';
+								ui.addNotification(null, E('p', '已开始部署智能家居中枢，请稍候...'), 'info');
+								callDeploy(mode, mirror, cfg.proxy_name || '', String(cfg.proxy_port || 6053)).then(function() {
+									return callStatus();
+								}).then(function(d) { self.renderContent(d); });
 							}
-						}, this.selectedMode === 'hub' ? '上传并离线部署主中枢' : '上传并部署蓝牙扩展节点')
+						}, this.selectedMode === 'hub' ? '一键部署主中枢' : '一键部署蓝牙扩展节点')
 					]),
-					E('p', { style: 'font-size:12px;color:#86868b;margin:12px 0 0' }, '提示：离线包为包含 homeassistant.tar.gz / ble-proxy.tar.gz / plugins.tar.gz / manifest.json 的 tar 归档，可在无外网环境一键导入。'),
+					E('p', { style: 'font-size:12px;color:#86868b;margin:12px 0 0' }, '提示：如需完全断网部署，可自行将 Home Assistant 镜像保存为 /mnt/docker/ha-image.tar.gz，重启 ha-docker 即可自动导入；蓝牙 Mesh 代理由本页一键部署自动安装。'),
 					(deployFailed && dep.log) ? E('div', { style: 'margin-top:14px;background:#fff2f0;border:1px solid #ffccc7;border-radius:14px;padding:12px 14px' }, [
-						E('div', { style: 'font-size:13px;font-weight:700;color:#cf1322;margin-bottom:6px' }, '上次离线部署未完成，请查看以下日志：'),
+						E('div', { style: 'font-size:13px;font-weight:700;color:#cf1322;margin-bottom:6px' }, '上次部署未完成，请查看以下日志：'),
 						E('pre', { 'class': 'w4-log', style: 'margin-top:0' }, dep.log)
 					]) : ''
 				]));
@@ -693,7 +508,7 @@ return view.extend({
 				} else if (curStep === 3) {
 					focusBox = E('div', { 'class': 'w4-focus-box' }, [
 						E('h4', { 'class': 'w4-focus-h' }, '第 3 步（第 2 次扫码）：激活本地蓝牙直控' + (st3 ? '（已完成 ✓）' : '')),
-						E('p', { 'class': 'w4-focus-p' }, '点击下方按钮直接弹出蓝牙 Mesh 密钥授权窗口，用米家 App 再扫一次码。完成后路由器将自动串联全屋 SBE1V1K 蓝牙节点，并自动为您智能归类苹果家庭设备，从此断外网也能毫秒级本地控灯。'),
+						E('p', { 'class': 'w4-focus-p' }, '点击下方按钮直接弹出蓝牙 Mesh 密钥授权窗口，用米家 App 再扫一次码。完成后路由器将自动串联全屋蓝牙节点，并自动为您智能归类苹果家庭设备，从此断外网也能毫秒级本地控灯。'),
 						E('div', { 'class': 'w4-actions' }, [
 							E('a', { 'class': 'w4-btn w4-btn-blue w4-btn-lg', href: haUrl + '/_my_redirect/config_flow_start?domain=esphome_xiaomi_mesh', target: '_blank' }, '弹出蓝牙密钥扫码窗口 ↗'),
 							E('span', { 'class': 'w4-auto-hint' }, '扫码完成后自动串联全屋节点并进入最后一步')
@@ -705,7 +520,7 @@ return view.extend({
 							this.renderQrWidget(wiz),
 							E('div', {}, [
 								E('h4', { 'class': 'w4-focus-h' }, '最后一步：用 iPhone 直接扫左侧二维码接入「家庭」'),
-								E('p', { 'class': 'w4-focus-p', style: 'margin-bottom:14px' }, '打开 iPhone 系统自带「家庭」App → 点击右上角「+」→ 选择「添加配件」→ 直接扫左边二维码（或手动输入下方 8 位码）。本机已自动帮您将零散开关去重合并为 ' + (wiz.homekit_count || 0) + ' 个核心设备，绝不触发 150 上限！'),
+								E('p', { 'class': 'w4-focus-p', style: 'margin-bottom:14px' }, '打开 iPhone 系统自带「家庭」App → 点击右上角「+」→ 选择「添加配件」→ 直接扫左边二维码（或手动输入下方 8 位码）。本固件已自动帮您将零散开关去重合并为 ' + (wiz.homekit_count || 0) + ' 个核心设备，绝不触发 150 上限！'),
 								E('div', { 'class': 'w4-app-box' }, [
 									E('div', {}, [
 										E('div', { style: 'font-size:12px;color:#6e6e73;margin-bottom:2px' }, '手机 Home Assistant App 连接地址'),
@@ -797,7 +612,7 @@ return view.extend({
 						E('button', {
 							'class': 'w4-btn w4-btn-gray',
 							click: function(ev) {
-								if (!confirm('确定重置苹果「家庭」配对并重新生成二维码？重置前请先在 iPhone 家庭设置里移除旧的 EFR32 家庭中枢。')) return;
+								if (!confirm('确定重置苹果「家庭」配对并重新生成二维码？重置前请先在 iPhone 家庭设置里移除旧的家庭中枢。')) return;
 								ev.target.disabled = true;
 								ui.addNotification(null, E('p', '正在重置苹果家庭配对，约 25 秒后自动显示新二维码...'), 'info');
 								callResetHomekit().then(function() {
@@ -852,30 +667,20 @@ return view.extend({
 			}
 		}
 
-		/* === Sub-page: 蓝牙 5.3 (EFR32MG21) === */
-		if (this.activeTab === 'bt') {
-			var btRows = [
-				[ '蓝牙开关', bt.enabled ? '开启' : '关闭' ],
-				[ '/dev/vhci (内核 VHCI)', bt.vhci ? '存在' : '缺失' ],
-				[ 'hci0 控制器', bt.hci ? '已注册' : '未出现' ],
-				[ 'hci0 状态', bt.up ? 'UP RUNNING' : (bt.hci ? 'DOWN' : '-') ],
-				[ 'BD Address', bt.mac || '-' ],
-				[ 'cpcd', bt.cpcd ? '运行中' : '未运行' ],
-				[ 'cpc-hci-bridge', bt.bridge ? '运行中' : '未运行' ],
-				[ 'bluetoothd', bt.daemon ? '运行中' : '未运行' ],
-				[ 'ECDH 绑定密钥', bt.key ? '已生成' : '未生成（首次启动自动创建）' ]
-			];
+		/* === Collapsible Advanced Geek Drawer (Hidden by Default!) === */
+		if (this.showAdvanced) {
 			var advBt = E('div', { 'class': 'w4-adv-card' }, [
 				E('div', { 'class': 'w4-card-head', style: 'margin-bottom:12px' }, [
-					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, '内置蓝牙 5.3（EFR32MG21）'),
+					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, '内置蓝牙 5.3'),
 					bt.up ? statusPill('hci0 在线', 'w4-st-ok') : statusPill('未启动', 'w4-st-off')
 				]),
-				E('div', { 'class': 'w4-kv-list' }, btRows.map(function(r) {
-					return E('div', { 'class': 'w4-kv' }, [
-						E('span', { 'class': 'w4-k' }, r[0]),
-						E('span', { 'class': 'w4-v' }, r[1])
-					]);
-				})),
+				E('div', { 'class': 'w4-kv-list' }, [
+					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, '芯片'), E('span', { 'class': 'w4-v' }, 'EFR32MG21 · BLE 5.3') ]),
+					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, 'MAC'), E('span', { 'class': 'w4-v' }, bt.mac || '--') ]),
+					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, '/dev/vhci'), E('span', { 'class': 'w4-v' }, bt.vhci ? '已就绪' : '缺失') ]),
+					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, 'cpcd / 桥接 / BlueZ'), E('span', { 'class': 'w4-v' }, (bt.cpcd ? '✓' : '×') + ' / ' + (bt.bridge ? '✓' : '×') + ' / ' + (bt.daemon ? '✓' : '×')) ]),
+					E('div', { 'class': 'w4-kv' }, [ E('span', { 'class': 'w4-k' }, 'ECDH 密钥'), E('span', { 'class': 'w4-v' }, bt.key ? '已生成' : '未生成') ])
+				]),
 				E('div', { 'class': 'w4-actions' }, [
 					E('button', {
 						'class': 'w4-btn w4-btn-blue w4-btn-sm',
@@ -887,13 +692,6 @@ return view.extend({
 								ev.target.disabled = false;
 								ev.target.textContent = '扫描周边';
 								self.lastScanDevices = (res && res.devices) || [];
-								self.lastScanError = (res && !res.ok) ? (res.error || '扫描失败，请检查 hci0 与 bluetoothd 状态') : null;
-								self.lastScanDuration = (res && res.duration) || 0;
-								self.renderContent(data);
-							}).catch(function(e) {
-								ev.target.disabled = false;
-								ev.target.textContent = '扫描周边';
-								self.lastScanError = '扫描请求失败：' + ((e && e.message) ? e.message : 'ubus 调用异常');
 								self.renderContent(data);
 							});
 						}
@@ -903,52 +701,13 @@ return view.extend({
 						click: function() { callBtToggle(!bt.enabled).then(function() { return callStatus(); }).then(function(d) { self.renderContent(d); }); }
 					}, bt.enabled ? '关闭蓝牙' : '开启蓝牙'),
 					E('button', {
-						'class': 'w4-btn w4-btn-gray w4-btn-sm',
+						'class': 'w4-btn w4-btn-link w4-btn-sm',
 						click: function() { self.showBtLog = !self.showBtLog; self.renderContent(data); }
-					}, self.showBtLog ? '收起蓝牙日志 ▴' : '蓝牙日志 ▾')
+					}, self.showBtLog ? '收起日志 ▴' : '蓝牙日志 ▾')
 				]),
-				self.showBtLog ? E('pre', { 'class': 'w4-bt-log' }, bt.log || '(暂无相关日志)') : '',
-				E('div', { 'class': 'w4-ble-tip' }, '链路：/dev/ttyMSM2 → CPC → cpcd → cpc-hci-bridge → /dev/vhci → hci0 → bluetoothd。首次刷机约需 10~30 秒完成 ECDH 绑定并出现 hci0；关闭蓝牙会把 EFR32 保持在复位状态。')
+				self.showBtLog ? E('pre', { 'class': 'w4-log', style: 'margin-top:12px;max-height:140px' }, bt.log || '暂无日志') : ''
 			]);
 
-			children.push(advBt);
-			children.push((this.lastScanDevices !== null || this.lastScanError) ? E('div', { 'class': 'w4-card', style: 'margin-top:16px' }, [
-					E('div', { 'class': 'w4-card-head', style: 'margin-bottom:10px' }, [
-						E('span', { 'class': 'w4-card-t', style: 'font-size:15px' }, '周边蓝牙扫描结果（共 ' + (this.lastScanDevices || []).length + ' 台）'),
-						E('span', { 'class': 'w4-scan-sum' }, this.lastScanDuration ? ('耗时 ' + this.lastScanDuration + ' 秒 · 按信号强度排序') : '')
-					]),
-					this.lastScanError ? E('div', { 'class': 'w4-scan-err' }, this.lastScanError) : '',
-					E('div', { 'class': 'w4-ble-grid' }, (this.lastScanDevices || []).slice().sort(function(a, b) {
-						var ra = (typeof a.rssi === 'number') ? a.rssi : -999;
-						var rb = (typeof b.rssi === 'number') ? b.rssi : -999;
-						return rb - ra;
-					}).map(function(d) {
-						var f = friendlyBleName(d.name || d.alias);
-						var svc = (d.uuids || '').split(';').filter(function(x) { return x; });
-						var meta = [];
-						if (svc.length) meta.push(svc.length + ' 项服务');
-						if (d.manufacturer) meta.push('厂商 ' + d.manufacturer);
-						if (d.appearance) meta.push(d.appearance);
-						if (typeof d.txpower === 'number') meta.push('发射功率 ' + d.txpower + ' dBm');
-						return E('div', { 'class': 'w4-ble-item' }, [
-							E('div', { 'class': 'w4-ble-top' }, [
-								E('span', { 'class': 'w4-ble-name', title: (d.name || d.alias || d.mac) }, f.label),
-								f.isMi ? E('span', { 'class': 'w4-mi-tag' }, '小米') : ''
-							]),
-							E('div', { 'class': 'w4-ble-mac' }, d.mac),
-							E('div', { 'class': 'w4-ble-line' }, [
-								E('span', { 'class': 'w4-ble-rssi' }, (typeof d.rssi === 'number') ? (d.rssi + ' dBm') : '信号未知'),
-								signalBars(d.rssi)
-							]),
-							d.connected ? E('span', { 'class': 'w4-ble-badge conn' }, '已连接') : (d.paired ? E('span', { 'class': 'w4-ble-badge' }, '已配对') : ''),
-							meta.length ? E('div', { 'class': 'w4-ble-meta' }, meta.join(' · ')) : ''
-						]);
-					}))
-				]) : '');
-		}
-
-		/* === Sub-page: 高级设置 === */
-		if (this.activeTab === 'ops') {
 			var advHa = E('div', { 'class': 'w4-adv-card' }, [
 				E('div', { 'class': 'w4-card-head', style: 'margin-bottom:12px' }, [
 					E('span', { 'class': 'w4-card-t', style: 'font-size:14px' }, 'Home Assistant'),
@@ -988,10 +747,23 @@ return view.extend({
 					E('span', { 'class': 'w4-card-t', style: 'font-size:15px' }, '高级运维与硬件诊断'),
 					E('button', {
 						'class': 'w4-btn w4-btn-gray w4-btn-sm',
-						click: function() { self.forceRolePick = true; self.renderContent(self.lastData || data); }
+						click: function() { self.forceRolePick = true; self.renderContent(data); }
 					}, '重新部署 / 切换角色')
 				]),
-				E('div', { 'class': 'w4-adv-grid' }, [ advHa, advProxy ])
+				E('div', { 'class': 'w4-adv-grid' }, [ advBt, advHa, advProxy ]),
+				(this.lastScanDevices !== null) ? E('div', { style: 'margin-top:16px' }, [
+					E('div', { style: 'font-size:13px;font-weight:700;margin-bottom:8px' }, '周边蓝牙扫描结果（共 ' + this.lastScanDevices.length + ' 台）'),
+					E('div', { 'class': 'w4-ble-grid' }, this.lastScanDevices.map(function(d) {
+						var f = friendlyBleName(d.name);
+						return E('div', { 'class': 'w4-ble-item' }, [
+							E('div', { 'class': 'w4-ble-top' }, [
+								E('span', { 'class': 'w4-ble-name', title: d.name || d.mac }, f.label),
+								f.isMi ? E('span', { 'class': 'w4-mi-tag' }, '小米') : ''
+							]),
+							E('div', { 'class': 'w4-ble-mac' }, d.mac + (d.rssi ? (' · ' + d.rssi + ' dBm') : ''))
+						]);
+					}))
+				]) : ''
 			]));
 		}
 
