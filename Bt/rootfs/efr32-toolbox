@@ -39,6 +39,14 @@ function get_smarthome_status() {
 	let bt_mac = '';
 	let m_mac = match(hci_out, /BD Address:\s*([0-9A-Fa-f:]{17})/);
 	if (m_mac) bt_mac = m_mac[1];
+	/* Full EFR32MG21 CPC -> BlueZ chain, merged from the retired efr32_bt page. */
+	let bt_vhci = access('/dev/vhci') ? true : false;
+	let bt_hci = access('/sys/class/bluetooth/hci0') ? true : false;
+	let bt_cpcd = trim(run_cmd("pgrep -f '[c]pcd -c /etc/cpcd/cpcd.conf' >/dev/null && echo ok 2>/dev/null")) == 'ok';
+	let bt_bridge = trim(run_cmd("pgrep -f '[c]pc-hci-bridge' >/dev/null && echo ok 2>/dev/null")) == 'ok';
+	let bt_daemon = trim(run_cmd("pgrep -f '[b]luetoothd' >/dev/null && echo ok 2>/dev/null")) == 'ok';
+	let bt_key = access('/etc/cpcd/binding.key') ? true : false;
+	let bt_log = run_cmd("logread 2>/dev/null | grep -iE 'efr32-bt|cpcd|cpc-hci-bridge|bluetoothd' | tail -12");
 
 	let lan_ip = trim(run_cmd("ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@[\"ipv4-address\"][0].address' 2>/dev/null"));
 	if (!lan_ip) lan_ip = trim(run_cmd('uci -q get network.lan.ipaddr 2>/dev/null')) || '192.168.30.1';
@@ -155,7 +163,14 @@ function get_smarthome_status() {
 			enabled: bt_enabled,
 			up: bt_up,
 			mac: bt_mac,
-			chip: 'Silicon Labs EFR32MG21 (Bluetooth 5.3)'
+			chip: 'Silicon Labs EFR32MG21 (Bluetooth 5.3)',
+			vhci: bt_vhci,
+			hci: bt_hci,
+			cpcd: bt_cpcd,
+			bridge: bt_bridge,
+			daemon: bt_daemon,
+			key: bt_key,
+			log: bt_log
 		},
 		docker: {
 			running: docker_ok,
