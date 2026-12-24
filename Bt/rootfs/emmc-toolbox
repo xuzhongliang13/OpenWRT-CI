@@ -1,0 +1,117 @@
+#!/usr/bin/ucode
+'use strict';
+
+import { readfile, writefile, popen, access, stat } from 'fs';
+
+function trim(s) {
+	return s ? replace(s, /^\s+|\s+$/g, '') : '';
+}
+
+function read_sys(path) {
+	let c = readfile(path);
+	return c != null ? trim(c) : '';
+}
+
+function run_cmd(cmd) {
+	let p = popen(cmd, 'r');
+	if (!p) return '';
+	let out = p.read('all');
+	p.close();
+	return out || '';
+}
+
+const VENDOR_MAP = {
+	'0x000000': 'Unknown',
+	'0x000011': 'Toshiba / Kioxia',
+	'0x000013': 'Micron',
+	'0x000015': 'Samsung',
+	'0x000045': 'SanDisk / Western Digital',
+	'0x000070': 'Kingston',
+	'0x000090': 'SK Hynix',
+	'0x0000d6': 'Foresee / Longsys',
+	'0x0000f4': 'Biwin',
+	'0x0000fe': 'Micron'
+};
+
+function decode_lifetime(hex_str) {
+	let v = hex(hex_str);
+	if (v == null || v <= 0) return { raw: hex_str, pct_max: -1, label: '未定义 / 不支持' };
+	if (v >= 1 && v <= 10) {
+		let lo = (v - 1) * 10;
+		let hi = v * 10;
+		return { raw: hex_str, pct_max: hi, label: `${lo}%–${hi}% 已磨损（剩余约 ${100 - hi}%–${100 - lo}%）` };
+	}
+	return { raw: hex_str, pct_max: 100, label: '已超过额定寿命 (>100%)' };
+}
+
+function decode_preeol(hex_str) {
+	let v = hex(hex_str);
+	if (v == 1) return { raw: hex_str, level: 'ok', label: '正常 (Normal)' };
+	if (v == 2) return { raw: hex_str, level: 'warn', label: '预警 (已消耗 >80% 备用块)' };
+	if (v == 3) return { raw: hex_str, level: 'crit', label: '紧急 (接近寿命上限)' };
+	return { raw: hex_str, level: 'unknown', label: '未定义' };
+}
+
+function get_emmc_health() {
+	let base = '/sys/block/mmcblk0/device';
+	let present = access(base + '/name');
+	if (!present) return { present: false };
+
+	let name = read_sys(base + '/name');
+	let manfid = read_sys(base + '/manfid');
+	let date = read_sys(base + '/date');
+	let serial = read_sys(base + '/serial');
+	let life_raw = read_sys(base + '/life_time');
+	let pre_eol_raw = read_sys(base + '/pre_eol_info');
+	let sectors = int(read_sys('/sys/block/mmcblk0/size'));
+	let total_gib = sectors > 0 ? sprintf('%.2f GiB', (sectors * 512.0) / (1024 * 1024 * 1024)) : 'N/A';
+
+	let parts = split(life_raw, /\s+/);
+	let lt_a = decode_lifetime(parts[0] || '0x00');
+	let lt_b = decode_lifetime(parts[1] || '0x00');
+	let pre_eol = decode_preeol(pre_eol_raw);
+
+	let df_out = trim(run_cmd('df -k /overlay 2>/dev/null | tail -n 1'));
+	let df_parts = split(df_out, /\s+/);
+	let ov_total_kb = int(df_parts[1] || 0);
+	let ov_used_kb = int(df_parts[2] || 0);
+	let ov_avail_kb = int(df_parts[3] || 0);
+	let ov_pct = trim(df_parts[4] || '0%');
+
+	let logd_running = trim(run_cmd('pidof logd >/dev/null 2>&1 && echo 1 || echo 0')) == '1';
+	let pstore_ok = access('/sys/fs/pstore') != null;
+
+	return {
+		present: true,
+		name: name,
+		manfid: manfid,
+		vendor: VENDOR_MAP[lc(manfid)] || ('厂商ID ' + manfid),
+		date: date,
+		serial: serial,
+		total_gib: total_gib,
+		pre_eol: pre_eol,
+		life_a: lt_a,
+		life_b: lt_b,
+		overlay: {
+			total_mb: int(ov_total_kb / 1024),
+			used_mb: int(ov_used_kb / 1024),
+			avail_mb: int(ov_avail_kb / 1024),
+			use_pct: ov_pct
+		},
+		protection: {
+			logd_ram_only: logd_running,
+			pstore_enabled: pstore_ok
+		}
+	};
+}
+
+return {
+	call: function(name, args) {
+		if (name === 'status') {
+			return {
+				emmc: get_emmc_health()
+			};
+		}
+		return {};
+	}
+};
