@@ -1,0 +1,15 @@
+{
+	"admin/services/efr32_smarthome": {
+		"title": "智能家居中枢",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "efr32/smarthome4"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-efr32-smarthome"
+			]
+		}
+	}
+}
