@@ -1,0 +1,297 @@
+#!/usr/bin/ucode
+'use strict';
+
+import { readfile, popen, access } from 'fs';
+import { cursor } from 'uci';
+
+function trim(s) {
+	return s ? replace(s, /^\s+|\s+$/g, '') : '';
+}
+
+function read_sys(path) {
+	let c = readfile(path);
+	return c != null ? trim(c) : '';
+}
+
+function run_cmd(cmd) {
+	let p = popen(cmd, 'r');
+	if (!p) return '';
+	let out = p.read('all');
+	p.close();
+	return out || '';
+}
+
+function get_smarthome_status() {
+	let u = cursor();
+	u.load('efr32_smarthome');
+	let enabled = u.get('efr32_smarthome', 'main', 'enabled') != '0';
+	let skip_homekit = u.get('efr32_smarthome', 'main', 'skip_homekit') == '1';
+	let bt_enabled = u.get('efr32_smarthome', 'main', 'bt_enabled') != '0';
+	let mode = u.get('efr32_smarthome', 'main', 'mode') || 'hub';
+	let mirror = u.get('efr32_smarthome', 'main', 'mirror') || 'direct';
+	let proxy_name = u.get('efr32_smarthome', 'main', 'proxy_name') || '';
+	let proxy_port = u.get('efr32_smarthome', 'main', 'proxy_port') || '6053';
+	let hostname = trim(read_sys('/proc/sys/kernel/hostname')) || 'SBE1V1K';
+	if (!proxy_name) proxy_name = hostname + '-BLE-Proxy';
+
+	let hci_out = run_cmd('hciconfig hci0 2>/dev/null');
+	let bt_up = index(hci_out, 'UP RUNNING') >= 0;
+	let bt_mac = '';
+	let m_mac = match(hci_out, /BD Address:\s*([0-9A-Fa-f:]{17})/);
+	if (m_mac) bt_mac = m_mac[1];
+
+	let lan_ip = trim(run_cmd("ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@[\"ipv4-address\"][0].address' 2>/dev/null"));
+	if (!lan_ip) lan_ip = trim(run_cmd('uci -q get network.lan.ipaddr 2>/dev/null')) || '192.168.30.1';
+
+	let docker_info = run_cmd('docker info 2>/dev/null');
+	let docker_ok = index(docker_info, 'Server Version') >= 0;
+	let storage_driver = '';
+	let m_sd = match(docker_info, /Storage Driver:\s*(\S+)/);
+	if (m_sd) storage_driver = m_sd[1];
+
+	let ha_state = trim(run_cmd("docker inspect -f '{{.State.Status}}' homeassistant 2>/dev/null"));
+	let proxy_state = trim(run_cmd("docker inspect -f '{{.State.Status}}' xiaomi-mesh-ble-proxy 2>/dev/null"));
+
+	let mem_avail_mb = 0;
+	let meminfo = readfile('/proc/meminfo') || '';
+	let m_mem = match(meminfo, /MemAvailable:\s*(\d+)/);
+	if (m_mem) mem_avail_mb = int(int(m_mem[1]) / 1024);
+
+	let df_line = trim(run_cmd("df -m /overlay 2>/dev/null | tail -n 1"));
+	let disk_avail_mb = 0;
+	let disk_total_mb = 0;
+	let df_parts = split(df_line, /\s+/);
+	if (length(df_parts) >= 4) {
+		disk_total_mb = int(df_parts[1]);
+		disk_avail_mb = int(df_parts[3]);
+	}
+
+	let deploy_state = trim(readfile('/tmp/efr32-smarthome.state') || 'idle');
+	let pid = trim(readfile('/tmp/efr32-smarthome.pid') || '');
+	if (pid && trim(run_cmd(`kill -0 ${pid} 2>/dev/null && echo alive`)) == 'alive') {
+		deploy_state = 'running';
+	} else if (deploy_state == 'running') {
+		deploy_state = 'idle';
+	}
+	let deploy_log = run_cmd('tail -n 30 /tmp/efr32-smarthome.log 2>/dev/null');
+
+	let ha_proxies = [];
+	let ha_onboarded = false;
+	let xiaomi_home_ready = false;
+	let xiaomi_mesh_ready = false;
+	let homekit_ready = false;
+	let homekit_paired = false;
+	let homekit_count = 0;
+	let homekit_pin = '';
+	let homekit_qr_svg = '';
+
+	if (access('/mnt/docker/ha-config/.storage/onboarding')) {
+		try {
+			let ob = json(readfile('/mnt/docker/ha-config/.storage/onboarding'));
+			if (index(ob?.data?.done || [], 'user') >= 0) ha_onboarded = true;
+		} catch (err) {}
+	}
+	if (access('/mnt/docker/ha-config/.storage/core.config_entries')) {
+		try {
+			let ce = json(readfile('/mnt/docker/ha-config/.storage/core.config_entries'));
+			for (let e in (ce.data?.entries || [])) {
+				if (e.domain == 'xiaomi_home') xiaomi_home_ready = true;
+				if (e.domain == 'esphome_xiaomi_mesh') {
+					xiaomi_mesh_ready = true;
+					for (let p in (e.options?.proxies || [])) {
+						if (p && p.host && p.enabled !== false) push(ha_proxies, p.host + ':' + (p.port || 6053));
+					}
+				}
+			}
+		} catch (err) {}
+	}
+	if (ha_state == 'running') {
+		let hk_listen = trim(run_cmd("netstat -tln 2>/dev/null | grep -c ':21063 ' || echo 0"));
+		homekit_ready = (int(hk_listen) > 0);
+		let hk_st = trim(run_cmd("cat /mnt/docker/ha-config/.storage/homekit.*.state 2>/dev/null | head -c 2000"));
+		if (hk_st && index(hk_st, 'paired_clients') >= 0 && index(hk_st, '"paired_clients": {}') < 0 && index(hk_st, '"paired_clients":{}') < 0) {
+			homekit_paired = true;
+		}
+		let curating = access('/tmp/efr32_auto_curated.lock') ? true : false;
+		if (homekit_ready && !curating && access('/mnt/docker/ha-config/efr32_homekit_qr.json')) {
+			try {
+				let hk_qr = json(readfile('/mnt/docker/ha-config/efr32_homekit_qr.json'));
+				if (hk_qr) {
+					if (hk_qr.ready) homekit_ready = true;
+					if (hk_qr.paired) homekit_paired = true;
+					homekit_pin = hk_qr.pincode || '';
+					homekit_qr_svg = hk_qr.qr_svg || '';
+				}
+			} catch (err) {}
+		}
+	}
+	if (access('/mnt/docker/ha-config/efr32_homekit_entities.yaml')) {
+		let y = readfile('/mnt/docker/ha-config/efr32_homekit_entities.yaml') || '';
+		for (let ln in split(y, '\n')) {
+			if (substr(trim(ln), 0, 2) == '- ') homekit_count++;
+		}
+	}
+
+
+	if (ha_state == 'running' && xiaomi_mesh_ready && !access('/tmp/efr32_auto_curated.done') && !access('/tmp/efr32_auto_curated.lock')) {
+		if (homekit_count == 0 || length(ha_proxies) == 0) {
+			system('/usr/sbin/efr32-smarthome-ctl auto_post_setup </dev/null >/dev/null 2>&1 &');
+		}
+	}
+	return {
+		enabled: enabled,
+		wizard: {
+			ha_onboarded: ha_onboarded,
+			xiaomi_home_ready: xiaomi_home_ready,
+			xiaomi_mesh_ready: xiaomi_mesh_ready,
+			homekit_ready: homekit_ready,
+			homekit_paired: homekit_paired,
+			homekit_count: homekit_count,
+			homekit_pin: homekit_pin,
+			homekit_qr_svg: homekit_qr_svg,
+			skip_homekit: skip_homekit
+		},
+		bt: {
+			enabled: bt_enabled,
+			up: bt_up,
+			mac: bt_mac,
+			chip: 'Silicon Labs EFR32MG21 (Bluetooth 5.3)'
+		},
+		docker: {
+			running: docker_ok,
+			storage_driver: storage_driver || 'unknown',
+			ha_state: ha_state || 'absent',
+			proxy_state: proxy_state || 'absent',
+			ha_url: 'http://' + lan_ip + ':8123',
+			proxy_addr: lan_ip + ':' + proxy_port
+		},
+		config: {
+			mode: mode,
+			mirror: mirror,
+			proxy_name: proxy_name,
+			proxy_port: proxy_port,
+			lan_ip: lan_ip
+		},
+		system: {
+			mem_avail_mb: mem_avail_mb,
+			disk_avail_mb: disk_avail_mb,
+			disk_total_mb: disk_total_mb
+		},
+		ha_proxies: ha_proxies,
+		deploy: {
+			state: deploy_state,
+			log: deploy_log
+		}
+	};
+}
+
+function smarthome_set_enabled(args) {
+	let en = args.enabled ? '1' : '0';
+	let out = run_cmd(`/usr/sbin/efr32-smarthome-ctl set_enabled ${en}`);
+	try { return json(out); } catch (e) { return { ok: true, enabled: !!args.enabled }; }
+}
+
+function smarthome_skip_homekit(args) {
+	let val = args.skip ? '1' : '0';
+	let out = run_cmd(`/usr/sbin/efr32-smarthome-ctl skip_homekit ${val}`);
+	try { return json(out); } catch (e) { return { ok: true, skip_homekit: !!args.skip }; }
+}
+
+function smarthome_reset_homekit() {
+	let out = run_cmd('/usr/sbin/efr32-smarthome-ctl reset_homekit');
+	try { return json(out); } catch (e) { return { ok: true }; }
+}
+
+function smarthome_sync_homekit() {
+	let out = run_cmd('/usr/sbin/efr32-smarthome-ctl sync_homekit');
+	try { return json(out); } catch (e) { return { ok: false, error: '归类失败' }; }
+}
+
+function smarthome_bt_toggle(args) {
+	let en = args.enabled ? '1' : '0';
+	run_cmd(`/usr/sbin/efr32-smarthome-ctl bt_toggle ${en}`);
+	return { ok: true, enabled: !!args.enabled };
+}
+
+function smarthome_bt_scan() {
+	let out = run_cmd('/usr/sbin/efr32-smarthome-ctl bt_scan');
+	try { return json(out); } catch (e) { return { ok: false, error: '扫描失败', devices: [] }; }
+}
+
+function smarthome_deploy(args) {
+	let mode = (args.mode == 'proxy') ? 'proxy' : 'hub';
+	let mirror = args.mirror || 'direct';
+	if (mirror != 'direct' && mirror != 'cn_nju' && mirror != 'cn_ghproxy') mirror = 'direct';
+	let pname = replace(args.proxy_name || '', /[^A-Za-z0-9._-]/g, '');
+	let pport = int(args.proxy_port || 6053);
+	if (pport < 1 || pport > 65535) pport = 6053;
+	let res = trim(run_cmd(`/usr/sbin/efr32-smarthome-ctl deploy "${mode}" "${mirror}" "${pname}" "${pport}"`));
+	return { ok: true, status: res };
+}
+
+function smarthome_sync_proxies() {
+	let out = run_cmd('/usr/sbin/efr32-smarthome-ctl sync_proxies');
+	try { return json(out); } catch (e) { return { ok: false, error: '同步失败' }; }
+}
+
+function smarthome_action(args) {
+	let act = replace(args.action || '', /[^a-z_]/g, '');
+	if (!act) return { ok: false, error: 'invalid action' };
+	run_cmd(`/usr/sbin/efr32-smarthome-ctl action "${act}"`);
+	return { ok: true };
+}
+
+const methods = {
+	smarthome_status: {
+		call: () => get_smarthome_status()
+	},
+	smarthome_set_enabled: {
+		call: (req) => smarthome_set_enabled(req.args)
+	},
+	smarthome_skip_homekit: {
+		call: (req) => smarthome_skip_homekit(req.args)
+	},
+	smarthome_reset_homekit: {
+		call: () => smarthome_reset_homekit()
+	},
+	smarthome_sync_homekit: {
+		call: () => smarthome_sync_homekit()
+	},
+	smarthome_bt_toggle: {
+		call: (req) => smarthome_bt_toggle(req.args)
+	},
+	smarthome_bt_scan: {
+		call: () => smarthome_bt_scan()
+	},
+	smarthome_deploy: {
+		call: (req) => smarthome_deploy(req.args)
+	},
+	smarthome_sync_proxies: {
+		call: () => smarthome_sync_proxies()
+	},
+	smarthome_action: {
+		call: (req) => smarthome_action(req.args)
+	}
+};
+
+
+if (ARGV[0] == 'list') {
+	let schema = {};
+	for (let k, v in methods) {
+		schema[k] = v.args || {};
+	}
+	print(sprintf('%J\n', schema));
+} else if (ARGV[0] == 'call') {
+	let m = methods[ARGV[1]];
+	if (!m) {
+		print('{"error":"unknown method"}\n');
+		exit(1);
+	}
+	let raw = readfile('/dev/stdin');
+	let args = {};
+	if (raw && length(trim(raw)) > 0) {
+		try { args = json(raw); } catch (e) {}
+	}
+	let res = m.call({ args: args });
+	print(sprintf('%J\n', res));
+}
