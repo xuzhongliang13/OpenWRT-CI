@@ -1,0 +1,35 @@
+name: HA-IMAGE
+
+on:
+  workflow_dispatch:
+
+permissions: write-all
+
+jobs:
+  image:
+    name: Build offline HA arm64 image tarball
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show disk space
+        run: df -h /
+
+      - name: Export arm64 Home Assistant image as single-platform tarball
+        run: |
+          set -euo pipefail
+          docker buildx create --name ha-builder --driver docker-container --use || true
+          printf 'FROM --platform=linux/arm64 ghcr.io/home-assistant/home-assistant:stable\n' > Dockerfile
+          docker buildx build --platform=linux/arm64 \
+            --output type=docker,dest=ha-image.tar -f Dockerfile .
+          gzip -6 ha-image.tar
+          ls -lh ha-image.tar.gz
+          test "$(stat -c%s ha-image.tar.gz)" -gt 100000000
+
+      - name: Publish offline image release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: HA-IMAGE-${{ github.run_id }}
+          name: Home Assistant offline arm64 image
+          body: |
+            把 `ha-image.tar.gz` 放到路由器 `/mnt/docker/` 后重启 `/etc/init.d/ha-docker`
+            即可完全离线导入 Home Assistant 镜像，无需 docker pull。
+          files: ha-image.tar.gz
