@@ -349,7 +349,7 @@ return view.extend({
 						E('div', { 'class': 'w4-prog-fill', style: 'width:' + stg.pct + '%' })
 					]),
 					E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px' }, [
-						E('span', { style: 'font-size:12px;color:#86868b' }, '部署完成后会自动进入下一步引导，无需上传任何离线安装包'),
+						E('span', { style: 'font-size:12px;color:#86868b' }, '部署完成后会自动进入下一步引导'),
 						E('button', {
 							'class': 'w4-btn w4-btn-link w4-btn-sm',
 							click: function() { self.showDeployLog = !self.showDeployLog; self.renderContent(data); }
@@ -376,7 +376,7 @@ return view.extend({
 							click: function() { self.forceRolePick = false; self.renderContent(data); }
 						}, '返回') : ''
 					]),
-					E('p', { style: 'font-size:13px;color:#6e6e73;margin:0' }, '本固件已预置 EFR32MG21 蓝牙 5.3 驱动。全屋只需 1 台选「主中枢」，其余子路由选「蓝牙扩展节点」，一键部署官方 Home Assistant 与蓝牙 Mesh 2.0 代理，无需上传离线包。'),
+					E('p', { style: 'font-size:13px;color:#6e6e73;margin:0' }, '本固件已预置 EFR32MG21 蓝牙 5.3 驱动。全屋只需 1 台选「主中枢」，其余子路由选「蓝牙扩展节点」，一键部署 Home Assistant 与蓝牙 Mesh 2.0 代理。'),
 					E('div', { 'class': 'w4-role-grid' }, [
 						E('div', {
 							'class': 'w4-role' + (this.selectedMode === 'hub' ? ' active' : ''),
