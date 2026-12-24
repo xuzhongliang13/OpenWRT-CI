@@ -161,4 +161,22 @@ if [ -f "$ROUTER_TOOL_PATCH_004" ] && [ -f "${GITHUB_WORKSPACE}/.github/patches/
 	echo "[BT] patched luci-app-router-tool 004 for updated wireless.js (ui.itemlist)"
 fi
 
+
+# ---- 6) eMMC 健康度监测 ----
+[ -f "$BT_SRC/rootfs/emmc-toolbox" ] && install -m 755 "$BT_SRC/rootfs/emmc-toolbox" ./files/usr/libexec/rpcd/emmc-toolbox
+if [ -f "$BT_SRC/luci-tree/usr/share/luci/menu.d/luci-app-emmc-health.json" ]; then
+    install -m 644 "$BT_SRC/luci-tree/usr/share/luci/menu.d/luci-app-emmc-health.json" ./files/usr/share/luci/menu.d/luci-app-emmc-health.json
+fi
+if [ -f "$BT_SRC/luci-tree/usr/share/rpcd/acl.d/luci-app-emmc-health.json" ]; then
+    install -m 644 "$BT_SRC/luci-tree/usr/share/rpcd/acl.d/luci-app-emmc-health.json" ./files/usr/share/rpcd/acl.d/luci-app-emmc-health.json
+fi
+mkdir -p ./files/www/luci-static/resources/emmc ./files/www/luci-static/resources/view/emmc
+if [ -f "$BT_SRC/luci-tree/www/luci-static/resources/emmc/ui.js" ]; then
+    install -m 644 "$BT_SRC/luci-tree/www/luci-static/resources/emmc/ui.js" ./files/www/luci-static/resources/emmc/ui.js
+fi
+if [ -f "$BT_SRC/luci-tree/www/luci-static/resources/view/emmc/health.js" ]; then
+    install -m 644 "$BT_SRC/luci-tree/www/luci-static/resources/view/emmc/health.js" ./files/www/luci-static/resources/view/emmc/health.js
+fi
+echo "[BT] installed emmc-health (eMMC health monitoring)"
+
 echo "== [BT] done =="
