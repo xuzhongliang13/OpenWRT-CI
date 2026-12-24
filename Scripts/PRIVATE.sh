@@ -118,10 +118,11 @@ if [ -d "$BT_SRC" ]; then
 	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
 	ln -sf ../init.d/ha-docker  ./files/etc/rc.d/S96ha-docker
 
-	# LuCI 页面：
-	#  1) luci-app-efr32-bt       底层蓝牙芯片状态页（menu.d / rpcd ACL / CBI）
-	#  2) luci-app-efr32-smarthome 智能家居中枢（iOS 风格顶部总开关 + 4 步向导 +
-	#     分片离线包上传 + HomeKit 二维码 + 周边蓝牙扫描 + 高级诊断）
+	# LuCI：唯一主菜单 + 页面内子页面（非多个主菜单）
+	#  luci-app-efr32-smarthome 智能家居中枢（顶部总开关 + 子页签切换）：
+	#    总览    ：4 步向导 / 分片离线包上传 / HomeKit 二维码 / 运行仪表盘
+	#    蓝牙 5.3：EFR32MG21 链路状态 / 蓝牙开关 / 日志 / 周边扫描（RSSI/服务/厂商）
+	#    高级设置：HA 与 Mesh 代理容器控制 / 重新部署切换角色
 	# 目录树按 rootfs 绝对路径存放，直接合并进 ./files/
 	if [ -d "$BT_SRC/luci-tree" ]; then
 		mkdir -p ./files/usr/share/luci/menu.d ./files/usr/share/rpcd/acl.d \
@@ -137,7 +138,7 @@ if [ -d "$BT_SRC" ]; then
 		     ./files/www/luci-static/resources/view/efr32 \
 		     ./files/www/luci-static/resources/efr32 \
 		     -type f -exec chmod 644 {} + 2>/dev/null || true
-		echo "[BT] installed luci-app-efr32-bt + luci-app-efr32-smarthome"
+		echo "[BT] installed single main menu: luci-app-efr32-smarthome (overview / bt / advanced)"
 	fi
 
 	echo "[BT] rootfs payload staged into ./files/"
