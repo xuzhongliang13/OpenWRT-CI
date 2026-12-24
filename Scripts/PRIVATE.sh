@@ -154,5 +154,11 @@ if [ -f "$ROUTER_TOOL_PATCH" ] && [ -f "${GITHUB_WORKSPACE}/.github/patches/luci
 	cp -f "${GITHUB_WORKSPACE}/.github/patches/luci-app-router-tool-003.patch" "$ROUTER_TOOL_PATCH"
 	echo "[BT] patched luci-app-router-tool 003 for updated admin_status/index.ut"
 fi
+ROUTER_TOOL_PATCH_004="./package/emortal/luci-app-router-tool/patches/004-integrate-wireless-settings.patch"
+WIRELESS_JS="./feeds/luci/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js"
+if [ -f "$ROUTER_TOOL_PATCH_004" ] && [ -f "${GITHUB_WORKSPACE}/.github/patches/luci-app-router-tool-004.patch" ] && grep -q 'ui.itemlist(' "$WIRELESS_JS"; then
+	cp -f "${GITHUB_WORKSPACE}/.github/patches/luci-app-router-tool-004.patch" "$ROUTER_TOOL_PATCH_004"
+	echo "[BT] patched luci-app-router-tool 004 for updated wireless.js (ui.itemlist)"
+fi
 
 echo "== [BT] done =="
