@@ -72,9 +72,9 @@ fi
 # ---- 2) 把私有二进制与脚本放进顶层 files/（会被复制进固件 rootfs）----
 BT_SRC="$GITHUB_WORKSPACE/Bt"
 if [ -d "$BT_SRC" ]; then
-	mkdir -p ./files/usr/bin ./files/usr/lib ./files/usr/sbin ./files/etc/init.d \
-	         ./files/etc/config ./files/etc/cpcd ./files/etc/bluetooth \
-	         ./files/etc/dbus-1/system.d ./files/libexec/rpcd ./files/www/cgi-bin \
+	mkdir -p ./files/usr/bin ./files/usr/lib ./files/usr/sbin ./files/usr/libexec/rpcd \
+	         ./files/etc/init.d ./files/etc/config ./files/etc/cpcd ./files/etc/bluetooth \
+	         ./files/etc/dbus-1/system.d ./files/www/cgi-bin \
 	         ./files/www/luci-static/resources/view/efr32 \
 	         ./files/www/luci-static/resources/efr32
 
@@ -105,7 +105,7 @@ if [ -d "$BT_SRC" ]; then
 	[ -f "$BT_SRC/rootfs/bluetooth-network.conf" ] && install -m 644 "$BT_SRC/rootfs/bluetooth-network.conf" ./files/etc/bluetooth/network.conf
 	[ -f "$BT_SRC/rootfs/efr32-smarthome-ctl" ] && install -m 755 "$BT_SRC/rootfs/efr32-smarthome-ctl" ./files/usr/sbin/efr32-smarthome-ctl
 	[ -f "$BT_SRC/rootfs/efr32-smarthome-upload" ] && install -m 755 "$BT_SRC/rootfs/efr32-smarthome-upload" ./files/www/cgi-bin/efr32-smarthome-upload
-	[ -f "$BT_SRC/rootfs/efr32-toolbox" ]       && install -m 755 "$BT_SRC/rootfs/efr32-toolbox"       ./files/libexec/rpcd/efr32-toolbox
+	[ -f "$BT_SRC/rootfs/efr32-toolbox" ]       && install -m 755 "$BT_SRC/rootfs/efr32-toolbox"       ./files/usr/libexec/rpcd/efr32-toolbox
 	[ -f "$BT_SRC/rootfs/ha-docker" ]           && install -m 755 "$BT_SRC/rootfs/ha-docker"           ./files/etc/init.d/ha-docker
 	[ -f "$BT_SRC/rootfs/dockerd-config" ]      && install -m 644 "$BT_SRC/rootfs/dockerd-config"      ./files/etc/config/dockerd
 	[ -f "$BT_SRC/rootfs/ha-prep-disk" ]        && install -m 755 "$BT_SRC/rootfs/ha-prep-disk"        ./files/usr/bin/ha-prep-disk
@@ -118,11 +118,8 @@ if [ -d "$BT_SRC" ]; then
 	ln -sf ../init.d/bluetoothd ./files/etc/rc.d/S62bluetoothd
 	ln -sf ../init.d/ha-docker  ./files/etc/rc.d/S96ha-docker
 
-	# LuCI：唯一主菜单 + 页面内子页面（非多个主菜单）
-	#  luci-app-efr32-smarthome 智能家居中枢（顶部总开关 + 子页签切换）：
-	#    总览    ：4 步向导 / 分片离线包上传 / HomeKit 二维码 / 运行仪表盘
-	#    蓝牙 5.3：EFR32MG21 链路状态 / 蓝牙开关 / 日志 / 周边扫描（RSSI/服务/厂商）
-	#    高级设置：HA 与 Mesh 代理容器控制 / 重新部署切换角色
+	# LuCI：唯一主菜单「服务 → 智能家居中枢」
+	#    角色与一键部署 / 4 步配置向导 / 双卡控制台 / 高级诊断抽屉（蓝牙扫描、容器控制）
 	# 目录树按 rootfs 绝对路径存放，直接合并进 ./files/
 	if [ -d "$BT_SRC/luci-tree" ]; then
 		mkdir -p ./files/usr/share/luci/menu.d ./files/usr/share/rpcd/acl.d \
@@ -138,7 +135,7 @@ if [ -d "$BT_SRC" ]; then
 		     ./files/www/luci-static/resources/view/efr32 \
 		     ./files/www/luci-static/resources/efr32 \
 		     -type f -exec chmod 644 {} + 2>/dev/null || true
-		echo "[BT] installed single main menu: luci-app-efr32-smarthome (overview / bt / advanced)"
+		echo "[BT] installed single main menu: luci-app-efr32-smarthome"
 	fi
 
 	echo "[BT] rootfs payload staged into ./files/"
