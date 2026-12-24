@@ -1,0 +1,8 @@
+config main 'main'
+	option bt_enabled '1'
+	option enabled '1'
+	option mode 'hub'
+	option mirror 'direct'
+	option proxy_name ''
+	option proxy_port '6053'
+	option skip_homekit '0'
