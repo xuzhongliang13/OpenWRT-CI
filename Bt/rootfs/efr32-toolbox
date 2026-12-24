@@ -261,9 +261,11 @@ const methods = {
 		call: () => get_smarthome_status()
 	},
 	smarthome_set_enabled: {
+		args: { enabled: true },
 		call: (req) => smarthome_set_enabled(req.args)
 	},
 	smarthome_skip_homekit: {
+		args: { skip: true },
 		call: (req) => smarthome_skip_homekit(req.args)
 	},
 	smarthome_reset_homekit: {
@@ -273,18 +275,26 @@ const methods = {
 		call: () => smarthome_sync_homekit()
 	},
 	smarthome_bt_toggle: {
+		args: { enabled: true },
 		call: (req) => smarthome_bt_toggle(req.args)
 	},
 	smarthome_bt_scan: {
 		call: () => smarthome_bt_scan()
 	},
 	smarthome_deploy: {
+		args: {
+			mode: 'hub',
+			mirror: 'direct',
+			proxy_name: '',
+			proxy_port: 6053
+		},
 		call: (req) => smarthome_deploy(req.args)
 	},
 	smarthome_sync_proxies: {
 		call: () => smarthome_sync_proxies()
 	},
 	smarthome_action: {
+		args: { action: '' },
 		call: (req) => smarthome_action(req.args)
 	}
 };
