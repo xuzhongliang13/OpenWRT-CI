@@ -1,0 +1,1004 @@
+#!/bin/sh
+set -u
+
+LOG_FILE="/tmp/efr32-smarthome.log"
+PID_FILE="/tmp/efr32-smarthome.pid"
+STATE_FILE="/tmp/efr32-smarthome.state"
+
+log_msg() {
+	echo "[$(date '+%H:%M:%S')] $*" >> "$LOG_FILE"
+}
+
+get_lan_ip() {
+	local ip
+	ip="$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)"
+	[ -n "$ip" ] || ip="$(uci -q get network.lan.ipaddr 2>/dev/null || echo '192.168.30.1')"
+	echo "${ip%%/*}"
+}
+
+ensure_local_dns() {
+	local ip existing
+	ip="$(get_lan_ip)"
+	[ -n "$ip" ] || return 0
+	# Keep homeassistant.local pointing to this router so Xiaomi Home OAuth callback works seamlessly
+	existing="$(uci -q get dhcp.@dnsmasq[0].address 2>/dev/null || true)"
+	case " $existing " in
+		*" /homeassistant.local/$ip "*) ;;
+		*)
+			# Remove any stale /homeassistant.local/* entries first
+			for entry in $existing; do
+				case "$entry" in
+					/homeassistant.local/*) uci del_list dhcp.@dnsmasq[0].address="$entry" 2>/dev/null || true ;;
+				esac
+			done
+			uci add_list dhcp.@dnsmasq[0].address="/homeassistant.local/$ip"
+			uci commit dhcp
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+			log_msg "已自动配置局域网 DNS: homeassistant.local -> $ip（小米官方扫码回调免卡顿）"
+			;;
+	esac
+}
+
+ensure_docker_overlay2() {
+	mkdir -p /mnt/docker/tmp /mnt/docker/ha-config
+	if ! docker info >/dev/null 2>&1; then
+		log_msg "正在启动 Docker 服务..."
+		/etc/init.d/dockerd start >/dev/null 2>&1 || true
+		sleep 3
+	fi
+}
+
+ensure_bt_up() {
+	uci set efr32_smarthome.main.bt_enabled='1'
+	uci commit efr32_smarthome
+	if ! hciconfig hci0 >/dev/null 2>&1; then
+		log_msg "正在拉起内置 EFR32MG21 蓝牙 5.3 底座 (hci0)..."
+		/etc/init.d/efr32-bt restart >/dev/null 2>&1 || true
+		/etc/init.d/bluetoothd restart >/dev/null 2>&1 || true
+		sleep 4
+	fi
+}
+
+bt_toggle() {
+	local en="${1:-1}"
+	uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+	uci set efr32_smarthome.main.bt_enabled="$en"
+	uci commit efr32_smarthome
+	if [ "$en" = "1" ]; then
+		/etc/init.d/efr32-bt restart >/dev/null 2>&1 || true
+		/etc/init.d/bluetoothd restart >/dev/null 2>&1 || true
+		sleep 3
+	else
+		/etc/init.d/bluetoothd stop >/dev/null 2>&1 || true
+		/etc/init.d/efr32-bt stop >/dev/null 2>&1 || true
+	fi
+}
+
+bt_scan() {
+	if ! hciconfig hci0 >/dev/null 2>&1; then
+		echo '{"ok":false,"error":"内置蓝牙 hci0 未启动","devices":[]}'
+		return 0
+	fi
+	# Run 5s BlueZ discovery and parse devices
+	timeout 5 bluetoothctl --timeout 5 scan on >/dev/null 2>&1 || true
+	bluetoothctl devices 2>/dev/null | awk '
+	BEGIN { printf "{\"ok\":true,\"devices\":["; first=1 }
+	/^Device / {
+		mac=$2;
+		name="";
+		for (i=3; i<=NF; i++) name = (i==3 ? $i : name " " $i);
+		gsub(/\\/, "\\\\", name);
+		gsub(/"/, "\\\"", name);
+		if (!first) printf ",";
+		first=0;
+		printf "{\"mac\":\"%s\",\"name\":\"%s\"}", mac, name;
+	}
+	END { printf "]}\n" }
+	'
+}
+
+deploy_worker() {
+	local mode="$1"
+	local mirror="$2"
+	local proxy_name="$3"
+	local proxy_port="$4"
+
+	echo "running" > "$STATE_FILE"
+	: > "$LOG_FILE"
+
+	local gh_prefix=""
+	local ghcr_prefix="ghcr.io"
+	case "$mirror" in
+		cn_nju)
+			gh_prefix="https://gh-proxy.com/"
+			ghcr_prefix="ghcr.nju.edu.cn"
+			;;
+		cn_ghproxy)
+			gh_prefix="https://gh-proxy.com/"
+			ghcr_prefix="ghcr.io"
+			;;
+		*)
+			gh_prefix=""
+			ghcr_prefix="ghcr.io"
+			;;
+	esac
+
+	local ha_img="${ghcr_prefix}/home-assistant/home-assistant:stable"
+	local proxy_img="${ghcr_prefix}/elvin-li/esphome-xiaomi-mesh:ble"
+
+	log_msg "开始部署智能家居中枢（模式: $mode, 镜像源: $mirror）"
+
+	ensure_bt_up
+	ensure_docker_overlay2
+	if ! docker info >/dev/null 2>&1; then
+		log_msg "错误：Docker 未就绪，请检查系统存储空间。"
+		echo "failed" > "$STATE_FILE"
+		return 1
+	fi
+
+	if [ -z "$proxy_name" ]; then
+		local host
+		host="$(uci -q get system.@system[0].hostname 2>/dev/null || echo 'SBE1V1K')"
+		proxy_name="${host}-BLE-Proxy"
+	fi
+
+	# Always deploy lightweight xiaomi-mesh-ble-proxy (0x2A RX + ADV TX on hci0)
+	log_msg "正在拉取小米蓝牙 Mesh 2.0 双向代理镜像 ($proxy_img)..."
+	if ! docker pull "$proxy_img" >> "$LOG_FILE" 2>&1; then
+		if [ "$ghcr_prefix" != "ghcr.io" ]; then
+			log_msg "加速源拉取失败，回退直连 ghcr.io..."
+			proxy_img="ghcr.io/elvin-li/esphome-xiaomi-mesh:ble"
+			docker pull "$proxy_img" >> "$LOG_FILE" 2>&1 || {
+				log_msg "错误：无法拉取蓝牙代理镜像，请检查网络或切换镜像源。"
+				echo "failed" > "$STATE_FILE"
+				return 1
+			}
+		else
+			log_msg "错误：无法拉取蓝牙代理镜像，请切换国内镜像源后重试。"
+			echo "failed" > "$STATE_FILE"
+			return 1
+		fi
+	fi
+
+	docker rm -f xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true
+	docker run -d \
+		--name xiaomi-mesh-ble-proxy \
+		--restart=unless-stopped \
+		--network=host \
+		--cap-add=NET_RAW \
+		--cap-add=NET_ADMIN \
+		-v /run/dbus:/run/dbus:ro \
+		-e EXM_MODE=proxy \
+		-e EXM_PROXY_HOST=0.0.0.0 \
+		-e EXM_PROXY_PORT="$proxy_port" \
+		-e EXM_PROXY_NAME="$proxy_name" \
+		-e EXM_BLE_ADAPTER=hci0 \
+		-e EXM_PROXY_TX_MS=120 \
+		-e EXM_PROXY_MDNS=true \
+		"$proxy_img" >> "$LOG_FILE" 2>&1
+	log_msg "蓝牙 Mesh 2.0 双向代理已启动（节点名: $proxy_name, 端口: $proxy_port）"
+
+	if [ "$mode" = "proxy" ]; then
+		log_msg "蓝牙扩展节点模式部署完成！主路由 Home Assistant 会通过 mDNS 自动发现本节点。"
+		echo "done" > "$STATE_FILE"
+		return 0
+	fi
+
+	# Hub mode: also deploy Home Assistant + pre-install Xiaomi Home & esphome_xiaomi_mesh
+	ensure_local_dns
+	mkdir -p /mnt/docker/ha-config/custom_components
+
+	local my_ip
+	my_ip="$(get_lan_ip)"
+	if [ ! -f /mnt/docker/ha-config/configuration.yaml ]; then
+		cat > /mnt/docker/ha-config/configuration.yaml <<YAML
+default_config:
+
+homeassistant:
+  internal_url: "http://${my_ip}:8123"
+
+homekit:
+  - name: "EFR32 家庭中枢"
+    port: 21063
+    advertise_ip: "${my_ip}"
+    filter:
+      include_domains:
+        - light
+        - switch
+        - climate
+        - cover
+        - fan
+        - lock
+        - binary_sensor
+      exclude_entity_globs:
+        - switch.*_flex_switch*
+        - switch.*_anti_flicker*
+        - switch.*_sleep_aid*
+        - switch.*_wake_up*
+        - switch.*_remote_control*
+        - switch.*_brightness*
+        - switch.*_colortemperature*
+        - switch.*_custom_light*
+        - switch.*_night_light*
+        - switch.*_toggle*
+        - switch.*_indicator*
+        - switch.*_child_lock*
+        - switch.*_buzzer*
+        - switch.*_led*
+        - switch.*_alarm*
+        - switch.*_mode*
+        - switch.*_screen*
+        - switch.*_sound*
+        - switch.*_wireless*
+
+recorder:
+  commit_interval: 30
+  purge_keep_days: 3
+
+logger:
+  default: warning
+YAML
+		log_msg "已生成 eMMC 护盘版 configuration.yaml（自动开启苹果 HomeKit 家庭桥接与内网地址 http://${my_ip}:8123）"
+	else
+		if ! grep -q '^homekit:' /mnt/docker/ha-config/configuration.yaml 2>/dev/null; then
+			cat >> /mnt/docker/ha-config/configuration.yaml <<YAML
+
+homekit:
+  - name: "EFR32 家庭中枢"
+    port: 21063
+    advertise_ip: "${my_ip}"
+    filter:
+      include_domains:
+        - light
+        - switch
+        - climate
+        - cover
+        - fan
+        - lock
+        - binary_sensor
+      exclude_entity_globs:
+        - switch.*_flex_switch*
+        - switch.*_anti_flicker*
+        - switch.*_sleep_aid*
+        - switch.*_wake_up*
+        - switch.*_remote_control*
+        - switch.*_brightness*
+        - switch.*_colortemperature*
+        - switch.*_custom_light*
+        - switch.*_night_light*
+        - switch.*_toggle*
+        - switch.*_indicator*
+        - switch.*_child_lock*
+        - switch.*_buzzer*
+        - switch.*_led*
+        - switch.*_alarm*
+        - switch.*_mode*
+        - switch.*_screen*
+        - switch.*_sound*
+        - switch.*_wireless*
+YAML
+			log_msg "已自动补充开启苹果 HomeKit 家庭桥接（重启 HA 后在左下角通知栏扫码接入苹果家庭）"
+		fi
+	fi
+
+	log_msg "正在预装小米官方集成 (Xiaomi Home)..."
+	rm -rf /tmp/efr32-ha-cc && mkdir -p /tmp/efr32-ha-cc
+	if wget -qO /tmp/efr32-ha-cc/xh.tar.gz "${gh_prefix}https://github.com/XiaoMi/ha_xiaomi_home/archive/refs/heads/main.tar.gz" 2>/dev/null; then
+		tar xzf /tmp/efr32-ha-cc/xh.tar.gz -C /tmp/efr32-ha-cc
+		rm -rf /mnt/docker/ha-config/custom_components/xiaomi_home
+		cp -a /tmp/efr32-ha-cc/ha_xiaomi_home-main/custom_components/xiaomi_home /mnt/docker/ha-config/custom_components/
+		log_msg "已预装 Xiaomi Home 官方集成"
+	else
+		log_msg "警告：Xiaomi Home 下载失败，可稍后重试或手动安装"
+	fi
+
+	log_msg "正在预装小米蓝牙 Mesh 2.0 集成 (esphome_xiaomi_mesh ARM64 预编译版)..."
+	local exm_url
+	exm_url="$(wget -qO- https://api.github.com/repos/elvin-li/esphome-xiaomi-mesh/releases/latest 2>/dev/null | grep -oE 'https://[^"]+esphome_xiaomi_mesh-linux-aarch64-musl\.zip' | head -1 || true)"
+	[ -n "$exm_url" ] || exm_url="https://github.com/elvin-li/esphome-xiaomi-mesh/releases/download/v1.1.7/esphome_xiaomi_mesh-linux-aarch64-musl.zip"
+	if wget -qO /tmp/efr32-ha-cc/exm.zip "${gh_prefix}${exm_url}" 2>/dev/null; then
+		mkdir -p /tmp/efr32-ha-cc/exm
+		unzip -oq /tmp/efr32-ha-cc/exm.zip -d /tmp/efr32-ha-cc/exm
+		rm -rf /mnt/docker/ha-config/custom_components/esphome_xiaomi_mesh
+		mkdir -p /mnt/docker/ha-config/custom_components/esphome_xiaomi_mesh
+		if [ -d /tmp/efr32-ha-cc/exm/esphome_xiaomi_mesh ]; then
+			cp -a /tmp/efr32-ha-cc/exm/esphome_xiaomi_mesh/. /mnt/docker/ha-config/custom_components/esphome_xiaomi_mesh/
+		else
+			cp -a /tmp/efr32-ha-cc/exm/. /mnt/docker/ha-config/custom_components/esphome_xiaomi_mesh/
+		fi
+		log_msg "已预装 esphome_xiaomi_mesh（含 ARM64 Rust 原生核心库）"
+	else
+		log_msg "警告：esphome_xiaomi_mesh 下载失败，可稍后重试"
+	fi
+	rm -rf /tmp/efr32-ha-cc
+
+	log_msg "正在拉取 Home Assistant 镜像 ($ha_img)，首次约需 2～4 分钟..."
+	if ! docker pull "$ha_img" >> "$LOG_FILE" 2>&1; then
+		if [ "$ghcr_prefix" != "ghcr.io" ]; then
+			log_msg "加速源拉取失败，回退直连 ghcr.io..."
+			ha_img="ghcr.io/home-assistant/home-assistant:stable"
+			docker pull "$ha_img" >> "$LOG_FILE" 2>&1 || {
+				log_msg "错误：无法拉取 Home Assistant 镜像，请检查网络或镜像源。"
+				echo "failed" > "$STATE_FILE"
+				return 1
+			}
+		else
+			log_msg "错误：无法拉取 Home Assistant 镜像，建议切换国内镜像源后重试。"
+			echo "failed" > "$STATE_FILE"
+			return 1
+		fi
+	fi
+
+	log_msg "正在启动 Home Assistant 容器（直通本机蓝牙 hci0）..."
+	docker rm -f homeassistant >/dev/null 2>&1 || true
+	docker run -d \
+		--name homeassistant \
+		--restart=unless-stopped \
+		--network=host \
+		--cap-add=NET_ADMIN \
+		--cap-add=NET_RAW \
+		-e TZ=Asia/Shanghai \
+		-v /mnt/docker/ha-config:/config \
+		-v /run/dbus:/run/dbus:ro \
+		"$ha_img" >> "$LOG_FILE" 2>&1
+
+	local i
+	for i in $(seq 1 35); do
+		if wget -qO- http://127.0.0.1:8123/ >/dev/null 2>&1; then
+			log_msg "Home Assistant 启动完成！访问地址: http://$(get_lan_ip):8123"
+			echo "done" > "$STATE_FILE"
+			return 0
+		fi
+		sleep 2
+	done
+
+	log_msg "容器已启动，Home Assistant 正在后台初始化，请稍候 10 秒打开 http://$(get_lan_ip):8123"
+	echo "done" > "$STATE_FILE"
+}
+
+
+sync_proxies() {
+	local quiet="${1:-}"
+	local cfg="/mnt/docker/ha-config/.storage/core.config_entries"
+	[ -f "$cfg" ] || { [ "$quiet" = "--quiet" ] || echo '{"ok":false,"error":"Home Assistant 尚未配置 esphome_xiaomi_mesh"}'; return 0; }
+	docker inspect homeassistant >/dev/null 2>&1 || { [ "$quiet" = "--quiet" ] || echo '{"ok":false,"error":"Home Assistant 容器未运行"}'; return 0; }
+
+	local lan_ip neigh_ips
+	lan_ip="$(get_lan_ip)"
+	neigh_ips="$(ip neigh show dev br-lan 2>/dev/null | awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $NF != "FAILED" {print $1}' | tr '\n' ',')"
+
+	local res
+	res="$(docker exec -i -e EFR32_LAN_IP="$lan_ip" -e EFR32_NEIGH="$neigh_ips" homeassistant python3 - <<'PYIN'
+import concurrent.futures, json, os, shutil, socket
+
+cfg = "/config/.storage/core.config_entries"
+lan_ip = os.environ.get("EFR32_LAN_IP", "").strip()
+prefix = ".".join(lan_ip.split(".")[:3]) if lan_ip.count(".") == 3 else ""
+
+cands = set()
+if lan_ip:
+    cands.add(lan_ip)
+if prefix:
+    for i in range(1, 11):
+        cands.add(f"{prefix}.{i}")
+for ip in os.environ.get("EFR32_NEIGH", "").split(","):
+    ip = ip.strip()
+    if ip:
+        cands.add(ip)
+
+def probe(ip):
+    try:
+        with socket.create_connection((ip, 6053), timeout=1.5):
+            return ip
+    except OSError:
+        return None
+
+ips = []
+with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+    for r in ex.map(probe, sorted(cands)):
+        if r:
+            ips.append(r)
+ips.sort(key=lambda x: tuple(int(p) for p in x.split(".")))
+
+with open(cfg, "r", encoding="utf-8") as f:
+    doc = json.load(f)
+
+changed = False
+added = []
+final_hosts = []
+found_entry = False
+
+for entry in doc.get("data", {}).get("entries", []):
+    if entry.get("domain") == "esphome_xiaomi_mesh":
+        found_entry = True
+        opts = entry.setdefault("options", {})
+        proxies = opts.get("proxies")
+        if not isinstance(proxies, list):
+            proxies = []
+            opts["proxies"] = proxies
+        existing = {str(p.get("host", "")).strip() for p in proxies if isinstance(p, dict)}
+        for ip in ips:
+            if ip not in existing:
+                proxies.append({
+                    "enabled": True,
+                    "host": ip,
+                    "name": f"SBE1V1K-{ip.split('.')[-1]}",
+                    "noise_psk": "",
+                    "port": 6053
+                })
+                added.append(ip)
+                changed = True
+        final_hosts = [str(p.get("host", "")).strip() for p in proxies if isinstance(p, dict) and p.get("enabled", True)]
+
+if not found_entry:
+    print(json.dumps({"ok": False, "error": "请先在 Home Assistant 中添加 ESPHome Xiaomi BLE Mesh 集成", "discovered": ips}))
+else:
+    if changed:
+        shutil.copy2(cfg, cfg + ".efr32.bak")
+        tmp = cfg + ".efr32.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, cfg)
+    print(json.dumps({"ok": True, "changed": changed, "added": added, "proxies": final_hosts, "discovered": ips}))
+PYIN
+)"
+
+	case "$res" in
+		*'"changed": true'*)
+			log_msg "AiMesh 蓝牙自动组网：已自动加入新节点并重载 Home Assistant"
+			docker restart homeassistant >/dev/null 2>&1 || true
+			;;
+	esac
+	[ "$quiet" = "--quiet" ] || echo "$res"
+}
+
+deploy_offline_worker() {
+	local mode="${1:-hub}"
+	local pack="${2:-/mnt/docker/efr32-pack.efr32}"
+	local proxy_name="${3:-}"
+	local proxy_port="${4:-6053}"
+	local hostname lan_ip ha_img px_img
+
+	: > "$LOG_FILE"
+	echo "running" > "$STATE_FILE"
+	trap 'rm -f "$pack" "$PID_FILE"' EXIT
+
+	hostname=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "SBE1V1K")
+	[ -n "$proxy_name" ] || proxy_name="${hostname}-BLE-Proxy"
+	lan_ip=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || uci -q get network.lan.ipaddr || echo "192.168.30.1")
+
+	log_line() {
+		echo "[$(date +%H:%M:%S)] $*" >> "$LOG_FILE"
+	}
+
+	log_line "1/4 校验群内离线安装包并准备底层环境..."
+	if [ ! -f "$pack" ]; then
+		log_line "错误：离线安装包不存在"
+		echo "error" > "$STATE_FILE"
+		return 1
+	fi
+
+	local mf
+	mf=$(tar -xOf "$pack" manifest.json 2>/dev/null || true)
+	px_img=$(printf '%s' "$mf" | jsonfilter -e '@.proxy_image' 2>/dev/null || echo "ghcr.io/elvin-li/xiaomi-mesh-ble-proxy:latest")
+	ha_img=$(printf '%s' "$mf" | jsonfilter -e '@.ha_image' 2>/dev/null || echo "ghcr.io/home-assistant/home-assistant:stable")
+
+	ensure_docker_overlay2 >> "$LOG_FILE" 2>&1 || true
+	ensure_bt_up >> "$LOG_FILE" 2>&1 || true
+	log_line "2/4 正在离线导入蓝牙 Mesh 2.0 代理镜像（零网络依赖）..."
+	if ! tar -xOf "$pack" ble-proxy.tar.gz 2>/dev/null | docker load >> "$LOG_FILE" 2>&1; then
+		log_line "错误：蓝牙代理镜像导入失败"
+		echo "error" > "$STATE_FILE"
+		return 1
+	fi
+
+	docker rm -f xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true
+	docker run -d --name xiaomi-mesh-ble-proxy \
+		--restart unless-stopped \
+		--network host \
+		--privileged \
+		-v /run/dbus:/run/dbus:ro \
+		-e EXM_MODE=proxy \
+		-e EXM_PROXY_HOST=0.0.0.0 \
+		-e EXM_PROXY_PORT="$proxy_port" \
+		-e EXM_PROXY_NAME="$proxy_name" \
+		-e EXM_PROXY_MDNS=true \
+		-e EXM_BLE_ADAPTER=hci0 \
+		-e EXM_PROXY_TX_MS=120 \
+		"$px_img" >> "$LOG_FILE" 2>&1
+	log_line "蓝牙 Mesh 2.0 代理已启动（${lan_ip}:${proxy_port}）"
+
+	if [ "$mode" = "hub" ]; then
+		ensure_local_dns >> "$LOG_FILE" 2>&1 || true
+		log_line "3/4 正在离线导入 Home Assistant 智能中枢镜像（约需 1~2 分钟）..."
+		if ! tar -xOf "$pack" homeassistant.tar.gz 2>/dev/null | docker load >> "$LOG_FILE" 2>&1; then
+			log_line "错误：Home Assistant 镜像导入失败（请确认 eMMC 剩余空间充足）"
+			echo "error" > "$STATE_FILE"
+			return 1
+		fi
+
+		log_line "4/4 正在释放预装插件（Xiaomi Home / 蓝牙 Mesh / 苹果家庭桥接）并启动中枢..."
+		mkdir -p /mnt/docker/ha-config/custom_components
+		tar -xOf "$pack" plugins.tar.gz 2>/dev/null | tar -xzf - -C /mnt/docker/ha-config/custom_components >> "$LOG_FILE" 2>&1 || true
+		install_efr32_hub
+
+		local cfg="/mnt/docker/ha-config/configuration.yaml"
+		if [ ! -f "$cfg" ]; then
+			cat > "$cfg" <<CFGEOF
+default_config:
+
+homeassistant:
+  internal_url: "http://${lan_ip}:8123"
+
+recorder:
+  commit_interval: 30
+  purge_keep_days: 3
+
+logger:
+  default: warning
+
+homekit:
+  - name: "EFR32 家庭中枢"
+    port: 21063
+    advertise_ip: "${lan_ip}"
+    filter:
+      include_domains:
+        - light
+        - switch
+        - climate
+        - cover
+        - fan
+        - lock
+        - humidifier
+
+efr32_hub:
+CFGEOF
+		fi
+
+		docker rm -f homeassistant >/dev/null 2>&1 || true
+		docker run -d --name homeassistant \
+			--restart unless-stopped \
+			--network host \
+			--privileged \
+			-e TZ=Asia/Shanghai \
+			-v /mnt/docker/ha-config:/config \
+			-v /run/dbus:/run/dbus:ro \
+			"$ha_img" >> "$LOG_FILE" 2>&1
+		log_line "Home Assistant 主中枢已启动（http://${lan_ip}:8123），离线安装全部完成！"
+	else
+		log_line "4/4 蓝牙扩展节点离线部署完成！主中枢将自动发现并接管本机。"
+	fi
+
+	rm -f "$pack"
+	echo "done" > "$STATE_FILE"
+}
+
+install_efr32_hub() {
+	local cc_dir="/mnt/docker/ha-config/custom_components/efr32_hub"
+	mkdir -p "$cc_dir"
+	cat > "${cc_dir}/manifest.json" <<'MFEOF'
+{
+  "domain": "efr32_hub",
+  "name": "EFR32 Smart Home Bridge",
+  "version": "1.0.0",
+  "after_dependencies": ["homekit"],
+  "iot_class": "local_push"
+}
+MFEOF
+	cat > "${cc_dir}/__init__.py" <<'PYHUB'
+import asyncio
+import json
+import os
+from datetime import timedelta
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.typing import ConfigType
+
+DOMAIN = "efr32_hub"
+QR_PATH = "/config/efr32_homekit_qr.json"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    last_written = {"raw": ""}
+
+    def _write_snapshot(payload: dict) -> None:
+        raw = json.dumps(payload, ensure_ascii=False)
+        if raw == last_written["raw"]:
+            return
+        tmp = QR_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(raw)
+        os.replace(tmp, QR_PATH)
+        last_written["raw"] = raw
+
+    async def _refresh(_now=None) -> None:
+        entries = hass.config_entries.async_entries("homekit")
+        if not entries:
+            await hass.async_add_executor_job(
+                _write_snapshot,
+                {"ready": False, "paired": False, "pincode": "", "qr_svg": ""},
+            )
+            return
+        entry = entries[0]
+        rd = getattr(entry, "runtime_data", None)
+        if not rd or not getattr(rd, "homekit", None) or not getattr(rd.homekit, "driver", None):
+            await hass.async_add_executor_job(
+                _write_snapshot,
+                {"ready": False, "paired": False, "pincode": "", "qr_svg": ""},
+            )
+            return
+        _hook_identify(rd)
+        st = rd.homekit.driver.state
+        paired = bool(getattr(st, "paired", False))
+        pin_raw = getattr(st, "pincode", b"")
+        pin = pin_raw.decode("utf-8", errors="ignore") if isinstance(pin_raw, (bytes, bytearray)) else str(pin_raw or "")
+        qr_bytes = getattr(rd, "pairing_qr", None)
+        qr_svg = qr_bytes.decode("utf-8", errors="ignore") if isinstance(qr_bytes, (bytes, bytearray)) else ""
+        payload = {
+            "ready": True,
+            "paired": paired,
+            "pincode": "" if paired else pin,
+            "qr_svg": "" if paired else qr_svg,
+        }
+        await hass.async_add_executor_job(_write_snapshot, payload)
+
+    hooked_ids = set()
+
+    async def _blink_entity(eid: str) -> None:
+        dom = eid.split(".", 1)[0]
+        try:
+            await hass.services.async_call(dom, "toggle", {"entity_id": eid}, blocking=False)
+            await asyncio.sleep(1.0)
+            await hass.services.async_call(dom, "toggle", {"entity_id": eid}, blocking=False)
+        except Exception:
+            pass
+
+    def _hook_identify(rd) -> None:
+        bridge = getattr(rd.homekit, "bridge", None)
+        if not bridge or not getattr(bridge, "accessories", None):
+            return
+        for acc in list(bridge.accessories.values()):
+            aid = getattr(acc, "aid", None)
+            if aid in hooked_ids:
+                continue
+            eid = getattr(acc, "entity_id", "") or ""
+            if "." not in eid or eid.split(".", 1)[0] not in ("light", "switch"):
+                continue
+            try:
+                svc = acc.get_service("AccessoryInformation")
+                if svc:
+                    ch = svc.get_characteristic("Identify")
+                    if ch:
+                        def _make_cb(target_eid):
+                            def _cb(_val):
+                                hass.loop.call_soon_threadsafe(
+                                    lambda: hass.async_create_task(_blink_entity(target_eid))
+                                )
+                            return _cb
+                        ch.setter_callback = _make_cb(eid)
+                        hooked_ids.add(aid)
+            except Exception:
+                pass
+    async_track_time_interval(hass, _refresh, timedelta(seconds=3))
+    hass.async_create_task(_refresh())
+    return True
+PYHUB
+	local cfg="/mnt/docker/ha-config/configuration.yaml"
+	if [ -f "$cfg" ] && ! grep -q '^efr32_hub:' "$cfg"; then
+		printf '\nefr32_hub:\n' >> "$cfg"
+	fi
+}
+
+auto_post_setup() {
+	local lock="/tmp/efr32_auto_curated.lock"
+	[ -f "$lock" ] && return 0
+	touch "$lock"
+	install_efr32_hub
+	sync_proxies --quiet >/dev/null 2>&1 || true
+	sync_homekit >/dev/null 2>&1 || true
+	touch /tmp/efr32_auto_curated.done
+	rm -f "$lock"
+}
+
+reset_homekit() {
+	rm -f /mnt/docker/ha-config/.storage/homekit.*.state /mnt/docker/ha-config/efr32_homekit_qr.json
+	uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+	uci set efr32_smarthome.main.skip_homekit='0'
+	uci commit efr32_smarthome
+	docker restart homeassistant >/dev/null 2>&1 &
+	echo '{"ok":true}'
+}
+
+skip_homekit() {
+	local val="${1:-1}"
+	uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+	uci set efr32_smarthome.main.skip_homekit="$val"
+	uci commit efr32_smarthome
+	echo "{\"ok\":true,\"skip_homekit\":$([ "$val" = "1" ] && echo true || echo false)}"
+}
+
+set_enabled() {
+	local en="${1:-1}"
+	uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+	uci set efr32_smarthome.main.enabled="$en"
+	uci set efr32_smarthome.main.bt_enabled="$en"
+	uci commit efr32_smarthome
+	if [ "$en" = "0" ]; then
+		/etc/init.d/efr32-bt stop >/dev/null 2>&1 || true
+		if command -v docker >/dev/null 2>&1; then
+			for c in xiaomi-mesh-ble-proxy homeassistant; do
+				if docker inspect "$c" >/dev/null 2>&1; then
+					docker update --restart=no "$c" >/dev/null 2>&1 || true
+					docker stop "$c" >/dev/null 2>&1 || true
+				fi
+			done
+		fi
+		echo '{"ok":true,"enabled":false}'
+	else
+		/etc/init.d/efr32-bt start >/dev/null 2>&1 || true
+		if command -v docker >/dev/null 2>&1; then
+			for c in xiaomi-mesh-ble-proxy homeassistant; do
+				if docker inspect "$c" >/dev/null 2>&1; then
+					docker update --restart=unless-stopped "$c" >/dev/null 2>&1 || true
+					docker start "$c" >/dev/null 2>&1 || true
+				fi
+			done
+		fi
+		echo '{"ok":true,"enabled":true}'
+	fi
+}
+
+sync_homekit() {
+	local no_restart="${1:-}"
+	local state
+	state=$(docker inspect -f '{{.State.Status}}' homeassistant 2>/dev/null || echo "")
+	if [ "$state" != "running" ]; then
+		echo '{"ok":false,"error":"Home Assistant 未运行","count":0,"changed":false}'
+		return 0
+	fi
+	local res
+	res=$(docker exec -i homeassistant python3 - <<'HKPY'
+import json, collections, re, os
+
+er_path = "/config/.storage/core.entity_registry"
+dr_path = "/config/.storage/core.device_registry"
+out_yaml = "/config/efr32_homekit_entities.yaml"
+cfg_yaml = "/config/configuration.yaml"
+
+if not os.path.exists(er_path) or not os.path.exists(dr_path):
+    print(json.dumps({"ok": False, "error": "HA 尚未初始化", "count": 0, "changed": False}))
+    raise SystemExit(0)
+
+er = json.load(open(er_path, encoding="utf-8")).get("data", {}).get("entities", [])
+dr = json.load(open(dr_path, encoding="utf-8")).get("data", {}).get("devices", [])
+dev_map = {d["id"]: d for d in dr}
+
+by_dev = collections.defaultdict(list)
+for e in er:
+    if e.get("disabled_by"):
+        continue
+    if e.get("entity_category") in ("config", "diagnostic"):
+        continue
+    oname = (e.get("original_name") or "").strip()
+    if oname.startswith("*"):
+        continue
+    by_dev[e.get("device_id")].append(e)
+
+JUNK_SW = re.compile(
+    r"(flex_switch|anti_flicker|sleep_aid|wake_up|remote_control|brightness|"
+    r"colortemperature|custom_light|night_light|toggle|indicator|child_lock|"
+    r"children_lock|physical_controls_locked|buzzer|_led|alarm|screen|sound|"
+    r"wireless|watermark|glimmer|tracking|distortion|dialog_ejected|"
+    r"motion_detection|face_detection|mute|recirculation|preheater|defrost|"
+    r"eco_|heater_|dryer_|sleep_mode|favorite_on|wind_sensation|rf_disable|"
+    r"delay_on|delay_off|power_limit|over_power)",
+    re.I,
+)
+
+# Find device names already handled locally by esphome_xiaomi_mesh to avoid duplicates
+mesh_dev_names = set()
+for did, ents in by_dev.items():
+    if any(e.get("platform") == "esphome_xiaomi_mesh" for e in ents):
+        d = dev_map.get(did, {})
+        dn = (d.get("name_by_user") or d.get("name") or "").strip()
+        if dn:
+            mesh_dev_names.add(dn)
+
+picked = []
+seen_eids = set()
+
+def add_eid(eid):
+    if eid not in seen_eids:
+        seen_eids.add(eid)
+        picked.append(eid)
+
+for did, ents in by_dev.items():
+    dev = dev_map.get(did, {})
+    dname = (dev.get("name_by_user") or dev.get("name") or "").strip()
+    model = (dev.get("model") or "").lower()
+    platforms = {e.get("platform") for e in ents}
+
+    # Skip cameras and unnamed raw Mesh XX:XX auto-discovered placeholders
+    if "camera" in model:
+        continue
+    if re.match(r"^Mesh [0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}$", dname):
+        continue
+    # Deduplicate xiaomi_home devices already present in local esphome_xiaomi_mesh
+    if platforms == {"xiaomi_home"} and dname in mesh_dev_names:
+        continue
+
+    doms = collections.defaultdict(list)
+    for e in ents:
+        doms[e["entity_id"].split(".")[0]].append(e)
+
+    # 1. Primary complex appliances: 1 tile per physical device
+    primary_found = False
+    for pd in ("climate", "cover", "fan", "lock", "humidifier", "vacuum"):
+        if doms[pd]:
+            for e in doms[pd]:
+                add_eid(e["entity_id"])
+            primary_found = True
+    if primary_found:
+        continue
+
+    # 2. Primary lights (exclude indicator lights & gateway ring lights if non-primary)
+    real_lights = [e for e in doms["light"] if "indicator" not in e["entity_id"].lower()]
+    if real_lights:
+        for e in real_lights:
+            add_eid(e["entity_id"])
+        continue
+
+    # 3. Primary switches (wall switches / smart plugs)
+    real_sw = []
+    for e in doms["switch"]:
+        eid = e["entity_id"]
+        if JUNK_SW.search(eid):
+            continue
+        if e.get("platform") == "xiaomi_home" and "_on_p_" not in eid:
+            continue
+        real_sw.append(e)
+    if real_sw:
+        for e in real_sw:
+            add_eid(e["entity_id"])
+        continue
+
+    # 4. Standalone sensors (motion/door binary_sensor + temp/humidity sensor)
+    for e in doms["binary_sensor"]:
+        dc = e.get("original_device_class") or e.get("device_class") or ""
+        if dc in ("motion", "occupancy", "door", "window", "opening", "moisture", "smoke", "gas"):
+            add_eid(e["entity_id"])
+    for e in doms["sensor"]:
+        dc = e.get("original_device_class") or e.get("device_class") or ""
+        if dc in ("temperature", "humidity"):
+            add_eid(e["entity_id"])
+
+# Cap safely at 145 (Apple limit is 150)
+picked = picked[:145]
+
+if not picked:
+    print(json.dumps({"ok": True, "count": 0, "changed": False}))
+    raise SystemExit(0)
+
+new_yaml = "# Auto-curated by EFR32 Smart HomeKit Organizer\n" + "".join(f"- {eid}\n" for eid in picked)
+old_yaml = open(out_yaml, encoding="utf-8").read() if os.path.exists(out_yaml) else ""
+changed = (new_yaml != old_yaml)
+if changed:
+    open(out_yaml, "w", encoding="utf-8").write(new_yaml)
+
+# Ensure configuration.yaml references !include efr32_homekit_entities.yaml
+cfg = open(cfg_yaml, encoding="utf-8").read() if os.path.exists(cfg_yaml) else ""
+m_ip = re.search(r'internal_url:\s*"?http://([0-9.]+):8123', cfg)
+adv_line = f'    advertise_ip: "{m_ip.group(1)}"\n' if m_ip else ''
+hk_block = (
+    'homekit:\n'
+    '  - name: "EFR32 家庭中枢"\n'
+    '    port: 21063\n'
+    + adv_line +
+    '    filter:\n'
+    '      include_entities: !include efr32_homekit_entities.yaml\n'
+)
+if "efr32_homekit_entities.yaml" not in cfg:
+    cfg_clean = re.sub(r'(?m)^homekit:\n(?:[ \t]+.*\n)*', '', cfg).rstrip() + "\n\n" + hk_block
+    open(cfg_yaml, "w", encoding="utf-8").write(cfg_clean)
+    changed = True
+
+print(json.dumps({"ok": True, "count": len(picked), "changed": changed}))
+HKPY
+)
+	case "$res" in
+		*'"changed": true'*|*'"changed":true'*)
+			if [ "$no_restart" != "--no-restart" ]; then
+				echo "[$(date +%H:%M:%S)] Apple HomeKit 智能归类完成，正在重载 Home Assistant" >> /tmp/efr32-smarthome.log
+				rm -f /mnt/docker/ha-config/efr32_homekit_qr.json
+				docker restart homeassistant >/dev/null 2>&1 || true
+			fi
+			;;
+	esac
+	echo "$res"
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+	set_enabled)
+		set_enabled "${1:-1}"
+		;;
+	install_efr32_hub)
+		install_efr32_hub
+		;;
+	auto_post_setup)
+		auto_post_setup
+		;;
+	reset_homekit)
+		reset_homekit
+		;;
+	skip_homekit)
+		skip_homekit "${1:-1}"
+		;;
+	sync_homekit)
+		sync_homekit "${1:-}"
+		;;
+	bt_toggle)
+		bt_toggle "${1:-1}"
+		;;
+	bt_scan)
+		bt_scan
+		;;
+	sync_proxies)
+		sync_proxies "${1:-}"
+		;;
+	list_proxies)
+		discover_proxies_ips
+		;;
+	deploy_offline)
+		mode="${1:-hub}"
+		pack="${2:-/mnt/docker/efr32-pack.efr32}"
+		proxy_name="${3:-}"
+		proxy_port="${4:-6053}"
+		uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+		uci set efr32_smarthome.main.mode="$mode"
+		uci set efr32_smarthome.main.proxy_name="$proxy_name"
+		uci set efr32_smarthome.main.proxy_port="$proxy_port"
+		uci commit efr32_smarthome
+		if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null; then
+			echo "busy"
+			exit 0
+		fi
+		( deploy_offline_worker "$mode" "$pack" "$proxy_name" "$proxy_port"; rm -f "$PID_FILE" ) </dev/null >/dev/null 2>&1 &
+		echo $! > "$PID_FILE"
+		echo "started"
+		;;
+	deploy)
+		mode="${1:-hub}"
+		mirror="${2:-direct}"
+		proxy_name="${3:-}"
+		proxy_port="${4:-6053}"
+		uci -q get efr32_smarthome.main >/dev/null 2>&1 || uci set efr32_smarthome.main='smarthome'
+		uci set efr32_smarthome.main.mode="$mode"
+		uci set efr32_smarthome.main.mirror="$mirror"
+		uci set efr32_smarthome.main.proxy_name="$proxy_name"
+		uci set efr32_smarthome.main.proxy_port="$proxy_port"
+		uci commit efr32_smarthome
+		if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null; then
+			echo "busy"
+			exit 0
+		fi
+		( deploy_worker "$mode" "$mirror" "$proxy_name" "$proxy_port"; rm -f "$PID_FILE" ) </dev/null >/dev/null 2>&1 &
+		echo $! > "$PID_FILE"
+		echo "started"
+		;;
+	action)
+		act="${1:-}"
+		case "$act" in
+			restart_ha) rm -f /mnt/docker/ha-config/efr32_homekit_qr.json; docker restart homeassistant >/dev/null 2>&1 || true ;;
+			stop_ha) docker stop homeassistant >/dev/null 2>&1 || true ;;
+			start_ha) docker start homeassistant >/dev/null 2>&1 || true ;;
+			remove_ha) docker rm -f homeassistant >/dev/null 2>&1 || true ;;
+			restart_proxy) docker restart xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true ;;
+			stop_proxy) docker stop xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true ;;
+			start_proxy) docker start xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true ;;
+			remove_proxy) docker rm -f xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true ;;
+		esac
+		;;
+esac
