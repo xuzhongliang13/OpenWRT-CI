@@ -1,5 +1,5 @@
 {
-	"admin/system/emmc-health": {
+	"admin/services/emmc-health": {
 		"title": "eMMC 健康度",
 		"order": 56,
 		"action": {
