@@ -35,7 +35,7 @@ jobs:
         SOURCE: [VIKINGYFY/immortalwrt]
         BRANCH: [owrt]
 
-    #调用公用编译核心WRT-CORE.yml
+    #调用独立精简核心WRT-CORE-LITE.yml
     uses: ./.github/workflows/WRT-CORE-LITE.yml
     with:
       #编译配置
