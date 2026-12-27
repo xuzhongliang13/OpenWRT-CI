@@ -228,6 +228,17 @@ deploy_worker() {
 		fi
 	fi
 
+	# esphome-xiaomi-mesh:ble 在 0.0.0.0 上强制要求 32-byte Base64 Noise NNpsk0，
+	# 固定持久化到 ha-config，避免重启后 HA 侧重新配对
+	local psk_file="/mnt/docker/ha-config/.proxy_psk"
+	mkdir -p /mnt/docker/ha-config
+	if [ ! -s "$psk_file" ]; then
+		openssl rand -base64 32 | tr -d '\n' > "$psk_file"
+		chmod 600 "$psk_file"
+	fi
+	local proxy_psk
+	proxy_psk="$(cat "$psk_file")"
+
 	docker rm -f xiaomi-mesh-ble-proxy >/dev/null 2>&1 || true
 	docker run -d \
 		--name xiaomi-mesh-ble-proxy \
@@ -236,6 +247,7 @@ deploy_worker() {
 		--cap-add=NET_RAW \
 		--cap-add=NET_ADMIN \
 		-v /run/dbus:/run/dbus:ro \
+		-e EXM_PROXY_PSK="$proxy_psk" \
 		-e EXM_MODE=proxy \
 		-e EXM_PROXY_HOST=0.0.0.0 \
 		-e EXM_PROXY_PORT="$proxy_port" \
