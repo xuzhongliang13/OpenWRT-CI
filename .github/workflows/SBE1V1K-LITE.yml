@@ -6,7 +6,10 @@ name: SBE1V1K-LITE
 
 #CI计划
 on:
-  #独立手动编译，不与 QCB-ALL 主线联动
+  #每天定时编译：UTC 14:30（北京时间 22:30），排在 Auto-Clean 清理任务之后，
+  #避免当天产出的 Release 被清理任务删除；仍保持与 QCB-ALL 主线互不联动
+  schedule:
+    - cron: '30 14 * * *'
   #手动编译
   workflow_dispatch:
     inputs:
